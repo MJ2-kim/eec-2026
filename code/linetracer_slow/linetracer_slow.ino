@@ -22,6 +22,7 @@
 //   g 주행 시작   x 또는 스페이스 정지   u 내부 풀업 켜기/끄기 (바꾸면 w, c 다시)
 //   w 흰색 기준 측정   c 쓸어서 보정(4초)   p 표 출력   v 값 계속 출력 켜기/끄기
 //   + / - 기본 속도 ±5 (minRun보다 낮아지지 않음)   m / M 최소 구동 PWM ±5 (모터가 멈춰 서면 올린다)
+//   < / > 바퀴 최대 PWM -5 / +5
 //   k / K Kp -2 / +2   d / D Kd -0.01 / +0.01   [ / ] 왼쪽 모터 보정 -5 / +5
 
 const uint8_t PWM_L = 5, DIR_L = 8;
@@ -38,8 +39,9 @@ const unsigned long LOST_STOP_MS = 2000; // 이 시간 동안 못 찾으면 정�
 const unsigned long LOOP_US = 5000;      // 제어 주기 5 ms
 const int DEAD_PWM = 10;                 // 이보다 작은 출력은 0으로 (떨림 방지)
 
-int baseSpeed = 55;                      // 기본 속도
-int minRun = 45;                         // 바퀴가 실제로 도는 최소 PWM (모터가 멈추면 m 으로 올림)
+int baseSpeed = 35;                      // 기본 속도
+int minRun = 25;                         // 바퀴가 실제로 도는 최소 PWM (모터가 멈추면 M 으로 올림)
+int maxOut = 70;                         // 한 바퀴의 최대 PWM (커브에서 바깥 바퀴가 너무 빨라지지 않게, < > 로 조절)
 float Kp = 22.0;                         // 선이 한 칸 벗어날 때 좌우 바퀴 차이
 float Kd = 0.03;
 int trimL = 0;
@@ -222,9 +224,11 @@ void handleSerial() {
         Serial.println(pullup ? F("내부 풀업 켬 (A0~A5). w, c 를 다시 하세요") : F("내부 풀업 끔. w, c 를 다시 하세요"));
         break;
       case '+': case '=': baseSpeed = min(baseSpeed + 5, 255); Serial.print(F("기본 속도 ")); Serial.println(baseSpeed); break;
-      case '-': case '_': baseSpeed = max(baseSpeed - 5, minRun); Serial.print(F("기본 속도 ")); Serial.println(baseSpeed); break;
+      case '-': case '_': baseSpeed = max(baseSpeed - 5, 0); Serial.print(F("기본 속도 ")); Serial.println(baseSpeed); break;
       case 'm': minRun = max(minRun - 5, 0);   if (baseSpeed < minRun) baseSpeed = minRun; Serial.print(F("최소 구동 PWM ")); Serial.println(minRun); break;
       case 'M': minRun = min(minRun + 5, 255); if (baseSpeed < minRun) baseSpeed = minRun; Serial.print(F("최소 구동 PWM ")); Serial.println(minRun); break;
+      case '<': case ',': maxOut = max(maxOut - 5, minRun); Serial.print(F("최대 PWM ")); Serial.println(maxOut); break;
+      case '>': case '.': maxOut = min(maxOut + 5, 255);    Serial.print(F("최대 PWM ")); Serial.println(maxOut); break;
       case 'k': Kp = max(Kp - 2.0, 0.0); Serial.print(F("Kp ")); Serial.println(Kp, 1); break;
       case 'K': Kp = Kp + 2.0;           Serial.print(F("Kp ")); Serial.println(Kp, 1); break;
       case 'd': Kd = max(Kd - 0.01, 0.0); Serial.print(F("Kd ")); Serial.println(Kd, 2); break;
@@ -287,6 +291,8 @@ void loop() {
     steer = constrain(steer, -150, 150);
     l = baseSpeed + steer + trimL;              // 선이 오른쪽이면 왼쪽 바퀴를 빠르게 → 오른쪽으로 돈다
     r = baseSpeed - steer;
+    int over = max(l, r) - maxOut;              // 바깥 바퀴가 최대를 넘으면 두 바퀴를 같이 낮춘다 (꺾는 정도는 그대로)
+    if (over > 0) { l -= over; r -= over; }
   } else {
     if (!lost) { lost = true; lostSince = millis(); }
     if (millis() - lostSince > LOST_STOP_MS) {
