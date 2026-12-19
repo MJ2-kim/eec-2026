@@ -12,6 +12,8 @@
 //  .  = 반응 없음
 //  ?  = 가리지 않았는데도 값이 크게 흔들림 → 연결 없는(떠 있는) 핀일 가능성
 //  D핀 줄의 0/1이 가릴 때 바뀌면 디지털 출력 센서다
+//  줄 끝의 [숫자]는 A0~A7의 지금 값(0~1023)이다
+//  시리얼 모니터에 b를 보내면 기준값을 다시 잰다 (흰 바닥에 두고, 손을 떼고)
 
 const uint8_t A_PINS[8] = {A0, A1, A2, A3, A4, A5, A6, A7};
 const int THRESH = 150;        // 이만큼 변하면 "감지"
@@ -22,9 +24,7 @@ int noise[8];
 bool everHit[8];
 uint8_t baseDig[13];
 
-void setup() {
-  Serial.begin(115200);
-  for (uint8_t p = 2; p <= 12; p++) pinMode(p, INPUT);
+void measureBaseline() {
   Serial.println(F("기준값 측정 중... 센서를 가리지 마세요 (2초)"));
 
   int mn[8], mx[8];
@@ -57,12 +57,22 @@ void setup() {
     Serial.println();
   }
   Serial.println(F("이제 센서를 하나씩 가려 보세요"));
-  Serial.println(F("A0 A1 A2 A3 A4 A5 A6 A7 | D2..D12"));
+  Serial.println(F("A0 A1 A2 A3 A4 A5 A6 A7 | D2..D12 | [A0~A7 지금 값]"));
+}
+
+void setup() {
+  Serial.begin(115200);
+  for (uint8_t p = 2; p <= 12; p++) pinMode(p, INPUT);
+  delay(1000);  // 리셋 직후 손을 뗄 시간
+  measureBaseline();
 }
 
 void loop() {
+  if (Serial.available() && Serial.read() == 'b') measureBaseline();
+  int now[8];
   for (uint8_t i = 0; i < 8; i++) {
     int v = analogRead(A_PINS[i]);
+    now[i] = v;
     bool hit = abs(v - baseVal[i]) >= THRESH && noise[i] <= FLOAT_NOISE;
     if (hit && !everHit[i]) {
       everHit[i] = true;
@@ -79,6 +89,8 @@ void loop() {
     Serial.print(d);
     if (d != baseDig[p]) Serial.print('*');  // 기준과 달라진 디지털 핀 표시
   }
+  Serial.print(F(" | ["));
+  for (uint8_t i = 0; i < 8; i++) { Serial.print(now[i]); Serial.print(i < 7 ? ' ' : ']'); }
   Serial.println();
   delay(150);
 }
