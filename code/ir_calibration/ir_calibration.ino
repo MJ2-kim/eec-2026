@@ -1,5 +1,6 @@
 // IR 라인 센서 캘리브레이션 — 라인트레이서 (Arduino Pro Mini 5V)
-// 센서 7개를 A0~A6에 연결했다고 가정한다. 다르면 SENSOR_PINS만 바꾸면 된다.
+// 핀맵(참고 주행 코드 기준): 센서 A0 = 맨 오른쪽 … A3 = 가운데 … A6 = 맨 왼쪽.
+// 아래 배열은 왼쪽 → 오른쪽 순서라 A6부터 적는다.
 //
 // 사용법
 //  1) 업로드 후 시리얼 모니터를 115200 baud로 연다.
@@ -14,7 +15,7 @@
 #include <EEPROM.h>
 
 const uint8_t NUM_SENSORS = 7;
-const uint8_t SENSOR_PINS[NUM_SENSORS] = {A0, A1, A2, A3, A4, A5, A6};
+const uint8_t SENSOR_PINS[NUM_SENSORS] = {A6, A5, A4, A3, A2, A1, A0};  // 왼쪽 → 오른쪽
 
 const unsigned long CAL_TIME_MS = 5000;  // 캘리브레이션 시간
 const int MIN_RANGE = 50;                // 최대-최소 차가 이보다 작으면 센서 이상으로 표시
@@ -26,8 +27,8 @@ const bool DARK_IS_LOW = false;
 // ---- 선택: 모터로 자동 회전하며 캘리브레이션 ----
 // 우리 보드 연결에 맞게 핀 번호를 바꾼 뒤 AUTO_SPIN을 1로 바꾼다.
 #define AUTO_SPIN 0
-const uint8_t DIR1_PIN = 4, PWM1_PIN = 5;  // 왼쪽 모터 (예시값, 실제 핀 확인 필요)
-const uint8_t DIR2_PIN = 7, PWM2_PIN = 6;  // 오른쪽 모터 (예시값, 실제 핀 확인 필요)
+const uint8_t DIR1_PIN = 8, PWM1_PIN = 5;  // 왼쪽 모터 (참고 주행 코드 기준)
+const uint8_t DIR2_PIN = 9, PWM2_PIN = 6;  // 오른쪽 모터 (참고 주행 코드 기준)
 const uint8_t SPIN_PWM = 90;               // 회전 세기 (0~255)
 
 const uint8_t LED_PIN = 13;
