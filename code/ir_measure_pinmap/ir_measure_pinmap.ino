@@ -12,7 +12,7 @@
 //  4) g = 실시간 출력 다시 시작, w = 흰 바닥 다시 재기
 //     u = A0~A5 내부 풀업 켜기/끄기 (기본: 끔 = 예시 코드와 같은 조건, A6은 풀업 없음)
 //
-// 실시간 출력: 센서마다 원시값(0~1023)과 판정(■ 검은 선 / . 흰 바닥)
+// 실시간 출력: 센서마다 원시값(0~1023)과 판정(# 검은 선 / . 흰 바닥)
 
 const uint8_t N = 7;
 const uint8_t PIN[N] = {A0, A1, A2, A3, A4, A5, A6};  // IR[0]~IR[6], 예시 코드와 같은 순서
@@ -34,12 +34,14 @@ void applyPullup() {
   for (uint8_t i = 0; i < 6; i++) pinMode(PIN[i], pullup ? INPUT_PULLUP : INPUT);
   pinMode(PIN[6], INPUT);
   Serial.print(F("A0~A5 내부 풀업: "));
-  Serial.println(pullup ? F("켬") : F("끔 (예시 코드와 같은 조건)"));
+  if (pullup) Serial.println(F("켬"));
+  else Serial.println(F("끔 (예시 코드와 같은 조건)"));
 }
 
 void measureWhite() {
   Serial.println(F("흰 바닥 측정 중... 움직이지 마세요"));
-  long s[N] = {0};
+  long s[N];
+  for (uint8_t i = 0; i < N; i++) s[i] = 0;
   for (int n = 0; n < 50; n++) {
     for (uint8_t i = 0; i < N; i++) s[i] += analogRead(PIN[i]);
     digitalWrite(LED_PIN, (n / 5) % 2);
@@ -76,19 +78,25 @@ void result() {
   Serial.println();
   Serial.println(F("===== IR 측정 결과 (왼쪽 → 오른쪽) ====="));
   Serial.println(F("위치    핀   IR번호  흰바닥  검은선  차이   판정"));
-  const char* pos[N] = {"오른쪽끝", "", "", "가운데", "", "", "왼쪽끝"};
-  uint8_t ok = 0;
-  for (int8_t i = N - 1; i >= 0; i--) {
+  int okCount = 0;
+  for (int i = N - 1; i >= 0; i--) {
     int d = blackRaw[i] - whiteRaw[i];
     bool good = abs(d) >= MIN_SWING;
-    if (good) ok++;
-    Serial.print(pos[i]); Serial.print(F("\tA")); Serial.print(i);
+    if (good) okCount++;
+    if (i == 0) Serial.print(F("오른쪽끝"));
+    else if (i == 3) Serial.print(F("가운데"));
+    else if (i == 6) Serial.print(F("왼쪽끝"));
+    else Serial.print(F("-"));
+    Serial.print(F("\tA")); Serial.print(i);
     Serial.print(F("   IR[")); Serial.print(i); Serial.print(F("]   "));
     Serial.print(whiteRaw[i]); Serial.print(F("\t")); Serial.print(blackRaw[i]);
     Serial.print(F("\t")); Serial.print(d); Serial.print(F("\t"));
-    Serial.println(good ? F("정상") : F("반응 없음"));
+    if (good) Serial.println(F("정상"));
+    else Serial.println(F("반응 없음"));
   }
-  Serial.print(F("정상 센서: ")); Serial.print(ok); Serial.println(F(" / 7"));
+  Serial.print(F("정상 센서: "));
+  Serial.print(okCount);
+  Serial.println(F(" / 7"));
   if (!swept) Serial.println(F("(아직 s로 쓸기를 안 해서 검은선 값이 흰바닥과 같아요)"));
 
   // 예시 주행 코드에 붙여 넣을 임계값 (IR[0]~IR[6] 순서)
@@ -103,9 +111,11 @@ void result() {
     mx[i] = b - 0.2 * r;
   }
   Serial.print(F("const float ir_thres_min[7] = {"));
-  for (uint8_t i = 0; i < N; i++) { Serial.print(mn[i], 2); Serial.print(i < N - 1 ? F(",") : F("};\n")); }
+  for (uint8_t i = 0; i < N; i++) { Serial.print(mn[i], 2); if (i < N - 1) Serial.print(','); }
+  Serial.println(F("};"));
   Serial.print(F("const float ir_thres_max[7] = {"));
-  for (uint8_t i = 0; i < N; i++) { Serial.print(mx[i], 2); Serial.print(i < N - 1 ? F(",") : F("};\n")); }
+  for (uint8_t i = 0; i < N; i++) { Serial.print(mx[i], 2); if (i < N - 1) Serial.print(','); }
+  Serial.println(F("};"));
   Serial.println(F("주의: 검은선 값이 흰바닥보다 크게 나온 센서는 min > max가 되어 예시 코드에서 거꾸로 동작해요"));
   Serial.println(F("실시간 출력을 멈췄습니다. 다시 보려면 g"));
   running = false;
@@ -132,7 +142,7 @@ void loop() {
   if (!running) return;
 
   // 왼쪽(A6) → 오른쪽(A0) 순서로 출력
-  for (int8_t i = N - 1; i >= 0; i--) {
+  for (int i = N - 1; i >= 0; i--) {
     int v = readAvg(PIN[i]);
     bool black = false;
     if (swept && abs(blackRaw[i] - whiteRaw[i]) >= MIN_SWING) {
@@ -141,7 +151,8 @@ void loop() {
     }
     Serial.print(F("A")); Serial.print(i); Serial.print(':');
     Serial.print(v);
-    Serial.print(black ? F("■ ") : F(".  "));
+    if (black) Serial.print(F("# "));
+    else Serial.print(F(".  "));
   }
   Serial.println();
   delay(120);
