@@ -9,6 +9,7 @@
 //     핀마다 "흰 바닥에서 가장 크게 벗어난 값"을 찾고, 그 절반을 임계값으로 잡는다.
 //  3) 그다음부터 핀마다 1(검은 선) / 0(흰 바닥) / -(센서 아님: 쓸어도 거의 안 변한 핀)이 나온다.
 //  4) w = 흰 바닥 기준 다시 재기, s = 검은 선 쓸기 다시 하기, p = 핀별 값 표 출력
+//  5) e = 실시간 출력을 멈추고 핀별 차이 결과를 출력, g = 실시간 출력 다시 시작
 //
 // 이 코드를 돌려 보면 어느 A핀이 실제 센서인지도 같이 알 수 있다 ('-'가 아닌 핀).
 
@@ -26,6 +27,7 @@ int th[NUM_PINS];      // 임계값 = swing의 절반 (흰 바닥 기준 차이)
 bool used[NUM_PINS];
 bool onBlack[NUM_PINS];
 bool swept = false;
+bool running = true;   // e로 멈추고 g로 다시 시작
 
 void measureWhite() {
   Serial.println(F("흰 바닥 기준 측정 중... 로봇을 움직이지 마세요"));
@@ -75,6 +77,40 @@ void printTable() {
   }
 }
 
+// e: 실시간 출력을 멈추고 핀별 차이 결과를 출력
+void printResult() {
+  Serial.println();
+  Serial.println(F("===== 차이 결과 ====="));
+  if (!swept) {
+    // 쓸기 전이면 지금 값과 흰 바닥의 차이를 한 번 보여 준다
+    Serial.println(F("핀   흰바닥  지금값  차이"));
+    for (uint8_t i = 0; i < NUM_PINS; i++) {
+      int v = analogRead(PINS[i]);
+      Serial.print(F("A")); Serial.print(i);
+      Serial.print(F("   ")); Serial.print(white[i]);
+      Serial.print(F("     ")); Serial.print(v);
+      Serial.print(F("     ")); Serial.println(v - white[i]);
+    }
+    Serial.println(F("(검은 선 차이를 보려면 s로 쓸기를 먼저 하세요)"));
+  } else {
+    Serial.println(F("핀   흰바닥  검은선  차이(검-흰)  임계값  판정"));
+    uint8_t n = 0;
+    for (uint8_t i = 0; i < NUM_PINS; i++) {
+      Serial.print(F("A")); Serial.print(i);
+      Serial.print(F("   ")); Serial.print(white[i]);
+      Serial.print(F("     ")); Serial.print(white[i] + swing[i]);
+      Serial.print(F("     ")); Serial.print(swing[i]);
+      Serial.print(F("         ")); Serial.print(white[i] + th[i]);
+      Serial.print(F("    "));
+      if (used[i]) { Serial.println(F("센서")); n++; }
+      else Serial.println(F("- (변화 없음)"));
+    }
+    Serial.print(F("센서로 판정된 핀: ")); Serial.print(n); Serial.println(F("개"));
+  }
+  Serial.println(F("실시간 출력을 멈췄습니다. 다시 보려면 g"));
+  running = false;
+}
+
 void setup() {
   Serial.begin(115200);
   pinMode(LED_PIN, OUTPUT);
@@ -88,7 +124,10 @@ void loop() {
     if (c == 'w') measureWhite();
     else if (c == 's') sweepBlack();
     else if (c == 'p' && swept) printTable();
+    else if (c == 'e') printResult();
+    else if (c == 'g') { running = true; Serial.println(F("실시간 출력 다시 시작")); }
   }
+  if (!running) return;
 
   bool any = false;
   for (uint8_t i = 0; i < NUM_PINS; i++) {
