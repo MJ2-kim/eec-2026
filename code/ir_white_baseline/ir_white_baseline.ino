@@ -10,6 +10,8 @@
 //  3) 그다음부터 핀마다 1(검은 선) / 0(흰 바닥) / -(센서 아님: 쓸어도 거의 안 변한 핀)이 나온다.
 //  4) w = 흰 바닥 기준 다시 재기, s = 검은 선 쓸기 다시 하기, p = 핀별 값 표 출력
 //  5) e = 실시간 출력을 멈추고 핀별 차이 결과를 출력, g = 실시간 출력 다시 시작
+//  6) u = A0~A5 내부 풀업 켜기/끄기 (센서 보드에 풀업 저항이 없을 때 시험용, A6·A7은 풀업 없음)
+//     풀업을 바꾸면 w(흰 기준) → s(쓸기)를 다시 한다
 //
 // 이 코드를 돌려 보면 어느 A핀이 실제 센서인지도 같이 알 수 있다 ('-'가 아닌 핀).
 
@@ -27,7 +29,15 @@ int th[NUM_PINS];      // 임계값 = swing의 절반 (흰 바닥 기준 차이)
 bool used[NUM_PINS];
 bool onBlack[NUM_PINS];
 bool swept = false;
-bool running = true;   // e로 멈추고 g로 다시 시작
+bool running = true;
+bool pullup = false;  // u로 전환
+
+void applyPullup() {
+  for (uint8_t i = 0; i < 6; i++) pinMode(PINS[i], pullup ? INPUT_PULLUP : INPUT);
+  Serial.print(F("A0~A5 내부 풀업: "));
+  Serial.println(pullup ? F("켬") : F("끔"));
+}
+   // e로 멈추고 g로 다시 시작
 
 void measureWhite() {
   Serial.println(F("흰 바닥 기준 측정 중... 로봇을 움직이지 마세요"));
@@ -114,6 +124,7 @@ void printResult() {
 void setup() {
   Serial.begin(115200);
   pinMode(LED_PIN, OUTPUT);
+  applyPullup();
   delay(1000);
   measureWhite();
 }
@@ -125,6 +136,7 @@ void loop() {
     else if (c == 's') sweepBlack();
     else if (c == 'p' && swept) printTable();
     else if (c == 'e') printResult();
+    else if (c == 'u') { pullup = !pullup; applyPullup(); delay(100); measureWhite(); }
     else if (c == 'g') { running = true; Serial.println(F("실시간 출력 다시 시작")); }
   }
   if (!running) return;
