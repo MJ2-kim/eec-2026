@@ -2,10 +2,12 @@
 // 시리얼 모니터 115200 baud, 입력칸에 글자를 쓰고 Enter
 //
 // 특징
-//   - 센서 A0~A5 여섯 개를 모두 읽고, 보정 때 반응이 없는 센서(죽은 센서)는 자동으로 제외한다
+//   - 센서 A0~A6 일곱 개를 모두 읽고, 보정 때 반응이 없는 센서(죽은 센서)는 자동으로 제외한다
 //     (납땜을 고쳐서 살아난 센서는 보정만 다시 하면 자동으로 들어온다)
 //   - 흰색 기준값과 좌우로 쓸어서 잰 값으로 센서마다 정규화 → 극성(흰색이 높은지 낮은지)이 달라도 동작한다
 //   - 속도는 모터가 멈추지 않는 최소 PWM(minRun) 바로 위까지 낮춘다
+//   - 내부 풀업은 기본 끔(예시 코드와 같음). 사용 센서가 적게 잡히면 u 로 켜고 w, c 를 다시 한다
+//     (A6은 내부 풀업이 없어서 u 와 상관없이 항상 풀업 없음)
 //   - 선 위치는 센서 가중 평균, 조향은 PD 제어, 선을 놓치면 마지막에 있던 쪽으로 천천히 회전한다
 //   - 역회전도 |PWM| 그대로 (우리 드라이버: DIR이 방향, PWM HIGH가 구동)
 //
@@ -17,7 +19,7 @@
 //   4) g 로 출발, x 로 정지
 //
 // 키
-//   g 주행 시작   x 또는 스페이스 정지
+//   g 주행 시작   x 또는 스페이스 정지   u 내부 풀업 켜기/끄기 (바꾸면 w, c 다시)
 //   w 흰색 기준 측정   c 쓸어서 보정(4초)   p 표 출력   v 값 계속 출력 켜기/끄기
 //   + / - 기본 속도 ±5 (minRun보다 낮아지지 않음)   m / M 최소 구동 PWM ±5 (모터가 멈춰 서면 올린다)
 //   k / K Kp -2 / +2   d / D Kd -0.01 / +0.01   [ / ] 왼쪽 모터 보정 -5 / +5
@@ -26,12 +28,12 @@ const uint8_t PWM_L = 5, DIR_L = 8;
 const uint8_t PWM_R = 6, DIR_R = 9;
 const bool DIR_FWD = 0;                  // 반대로 돌면 1로 바꾼다
 
-const uint8_t NS = 6;
-const uint8_t PIN_S[NS] = {A0, A1, A2, A3, A4, A5};   // 오른쪽 → 왼쪽
-const float POS_S[NS] = {3.0, 2.0, 1.0, 0.0, -1.0, -2.0};  // 가운데(A3) 기준 칸. + = 오른쪽
+const uint8_t NS = 7;
+const uint8_t PIN_S[NS] = {A0, A1, A2, A3, A4, A5, A6};   // 오른쪽 → 왼쪽 (예시 코드와 같음)
+const float POS_S[NS] = {3.0, 2.0, 1.0, 0.0, -1.0, -2.0, -3.0};  // 가운데(A3) 기준 칸. + = 오른쪽
 
 const int MIN_SPAN = 120;                // 흰색과 가장 먼 값의 차이가 이보다 작으면 죽은 센서로 본다
-const float LOST_TH = 0.3;               // 살아 있는 센서 합이 이보다 작으면 선을 놓친 것
+const float LOST_TH = 0.12;              // 살아 있는 센서 합이 이보다 작으면 선을 놓친 것 (죽은 센서 바로 밑에 선이 있어도 양옆 센서로 잡히게 낮게)
 const unsigned long LOST_STOP_MS = 2000; // 이 시간 동안 못 찾으면 정지
 const unsigned long LOOP_US = 5000;      // 제어 주기 5 ms
 const int DEAD_PWM = 10;                 // 이보다 작은 출력은 0으로 (떨림 방지)
@@ -41,6 +43,7 @@ int minRun = 45;                         // 바퀴가 실제로 도는 최소 PW
 float Kp = 22.0;                         // 선이 한 칸 벗어날 때 좌우 바퀴 차이
 float Kd = 0.03;
 int trimL = 0;
+bool pullup = false;                     // 내부 풀업 (A0~A5만 가능)
 
 int whiteV[NS], farV[NS];
 bool alive[NS];
@@ -52,10 +55,20 @@ unsigned long lostSince = 0, lastLoop = 0, lastPrint = 0;
 bool lastDirL = DIR_FWD, lastDirR = DIR_FWD;
 int outL = 0, outR = 0;
 
+// minRun보다 약하면 모터가 그냥 서 있으므로: 절반 미만은 0(완전히 멈춤), 그 이상은 minRun으로 올린다
+// → 안쪽 바퀴가 멈출 수 있어서 급커브도 돈다
 int applyMin(int v) {
-  if (abs(v) < DEAD_PWM) return 0;
-  if (abs(v) < minRun) return (v > 0) ? minRun : -minRun;   // 너무 약하면 모터가 서므로 최소값으로
+  int a = abs(v);
+  if (a < DEAD_PWM || a < minRun / 2) return 0;
+  if (a < minRun) return (v > 0) ? minRun : -minRun;
   return v;
+}
+
+void setPullup() {
+  for (int i = 0; i < NS; i++) {
+    if (PIN_S[i] == A6) continue;          // A6은 아날로그 전용이라 풀업이 없다
+    pinMode(PIN_S[i], pullup ? INPUT_PULLUP : INPUT);
+  }
 }
 
 void driveOne(uint8_t pwmPin, uint8_t dirPin, int value, bool &lastDir) {
@@ -203,6 +216,11 @@ void handleSerial() {
       case 'c': calSweep(); break;
       case 'p': printTable(); printValues(); break;
       case 'v': verbose = !verbose; break;
+      case 'u':
+        pullup = !pullup; setPullup();
+        running = false; stopMotors(); haveWhite = false; haveSweep = false;
+        Serial.println(pullup ? F("내부 풀업 켬 (A0~A5). w, c 를 다시 하세요") : F("내부 풀업 끔. w, c 를 다시 하세요"));
+        break;
       case '+': case '=': baseSpeed = min(baseSpeed + 5, 255); Serial.print(F("기본 속도 ")); Serial.println(baseSpeed); break;
       case '-': case '_': baseSpeed = max(baseSpeed - 5, minRun); Serial.print(F("기본 속도 ")); Serial.println(baseSpeed); break;
       case 'm': minRun = max(minRun - 5, 0);   if (baseSpeed < minRun) baseSpeed = minRun; Serial.print(F("최소 구동 PWM ")); Serial.println(minRun); break;
@@ -223,15 +241,15 @@ void setup() {
   pinMode(PWM_R, OUTPUT); pinMode(DIR_R, OUTPUT);
   analogWrite(PWM_L, 0); analogWrite(PWM_R, 0);
   digitalWrite(DIR_L, DIR_FWD); digitalWrite(DIR_R, DIR_FWD);
+  setPullup();
   for (int i = 0; i < NS; i++) {
-    pinMode(PIN_S[i], INPUT_PULLUP);   // 센서 출력에 풀업이 없어서 내부 풀업 사용
     whiteV[i] = 0;
     farV[i] = 0;
     alive[i] = false;
   }
   Serial.begin(115200);
   Serial.println(F("라인트레이서(저속). 순서: 흰 바닥에서 w -> c 로 선 위를 좌우로 쓸기 -> v 로 확인 -> g"));
-  Serial.println(F("+ - 속도, m M 최소 구동 PWM, k K Kp, d D Kd, x 정지"));
+  Serial.println(F("+ - 속도, m M 최소 구동 PWM, k K Kp, d D Kd, u 풀업, x 정지"));
 }
 
 void loop() {
