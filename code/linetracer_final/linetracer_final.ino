@@ -22,11 +22,11 @@ const bool DEBUG_PRINT = false;
 // ==================== 3. 조향 단계별 속도 (바닥 마찰 돌파용) ====================
 const int STRAIGHT_PWM = 130;   // 중앙(A3): 직진
 const int SLIGHT_FAST  = 145;   // A2/A4: 바깥쪽
-const int SLIGHT_SLOW  = 60;    // A2/A4: 안쪽 (확실히 감속해 차체 회전)
+const int SLIGHT_SLOW  = 20;    // A2/A4: 안쪽 (12/21 전압 상승으로 더 꺾음: 60 -> 20)
 const int MID_FAST     = 155;   // A1/A5: 바깥쪽
-const int MID_SLOW     = 0;     // A1/A5: 안쪽 정지
+const int MID_SLOW     = -50;   // A1/A5: 안쪽 약한 역회전 (12/21: 0 -> -50)
 const int SHARP_FAST   = 155;   // A0/A6: 바깥쪽
-const int SHARP_SLOW   = -75;   // A0/A6: 안쪽 약한 역회전 (급커브 대응)
+const int SHARP_SLOW   = -120;  // A0/A6: 안쪽 역회전 (급커브 대응, 12/21: -75 -> -120)
 
 // ==================== 4. 실측 기반 상대 보정값 (A0 ~ A6) ====================
 // 각 센서의 흰 바닥 기준 비율 및 검은 선 판별 하락폭 (전압이 변해도 비율은 유지됨)
@@ -99,13 +99,14 @@ void loop() {
     int fastSpd = STRAIGHT_PWM;
     int slowSpd = STRAIGHT_PWM;
 
+    // 12/21: 단계 경계를 당겨서 더 일찍 세게 꺾음 (1.5 -> 1.2, 2.5 -> 2.0)
     if (absPos < 0.5) {
       fastSpd = STRAIGHT_PWM;
       slowSpd = STRAIGHT_PWM;
-    } else if (absPos < 1.5) {
+    } else if (absPos < 1.2) {
       fastSpd = SLIGHT_FAST;
       slowSpd = SLIGHT_SLOW;
-    } else if (absPos < 2.5) {
+    } else if (absPos < 2.0) {
       fastSpd = MID_FAST;
       slowSpd = MID_SLOW;
     } else {
