@@ -18,6 +18,10 @@
 //   tmin 0.15    정규화 하한(흰색 기준)   tmax 0.70   정규화 상한(검정 기준)
 //   a0 1         A0 센서 사용(1) / 제외(0)
 //   dir 1        조향 방향 (선을 반대로 피해 가면 -1)
+//   invl 1       왼쪽 모터 회전 방향 뒤집기 (왼쪽 바퀴만 거꾸로 돌 때)
+//   invr 1       오른쪽 모터 회전 방향 뒤집기 (오른쪽 바퀴만 거꾸로 돌 때)
+//   swap 1       좌우 모터 채널 바꾸기 (선 반대쪽 바퀴가 빨라질 때 / 왼쪽 명령에 오른쪽 바퀴가 돌 때)
+//   mt l / mt r  모터 시험: 그 바퀴만 sp 속도로 1초 전진 (주행 정지 상태에서)
 //   g            주행 시작   x  정지
 //   save         EEPROM에 저장   load  저장값 불러오기   reset  기본값으로
 //   p  PWM 출력   i  P,I,D 출력   s  정규화 센서 7개   S  원시 센서 7개
@@ -32,9 +36,10 @@ struct Params {
   float tmin, tmax;
   int useA0;
   float steerDir;
+  int invL, invR, swapLR;
 };
 
-const uint16_t MAGIC = 0x4C54;  // 'LT'
+const uint16_t MAGIC = 0x4C55;  // 구조가 바뀌면 번호를 바꿔서 옛 저장값을 무시
 Params P0;                      // 지금 쓰는 값
 
 void setDefaults() {
@@ -51,7 +56,12 @@ void setDefaults() {
   P0.tmax = 0.70;
   P0.useA0 = 1;
   P0.steerDir = 1.0;
+  P0.invL = 0;
+  P0.invR = 0;
+  P0.swapLR = 0;
 }
+
+void driveLR(int l, int r);   // 아래에 정의
 
 bool running = true;
 
@@ -83,6 +93,9 @@ void printParams() {
   Serial.print(F("  tmax ")); Serial.print(P0.tmax, 3);
   Serial.print(F("  a0 ")); Serial.print(P0.useA0);
   Serial.print(F("  dir ")); Serial.print(P0.steerDir, 0);
+  Serial.print(F("  invl ")); Serial.print(P0.invL);
+  Serial.print(F("  invr ")); Serial.print(P0.invR);
+  Serial.print(F("  swap ")); Serial.print(P0.swapLR);
   if (running) Serial.println(F("  [주행중]"));
   else Serial.println(F("  [정지]"));
 }
@@ -130,6 +143,17 @@ void handleLine(char *s) {
     }
   }
 
+  if (strcmp(s, "mt") == 0) {
+    if (running) { Serial.println(F("먼저 x 로 정지하세요")); return; }
+    bool left = (val[0] == 'l' || val[0] == 'L');
+    Serial.println(left ? F("왼쪽 바퀴 1초 전진 (앞으로 돌아야 정상)") : F("오른쪽 바퀴 1초 전진 (앞으로 돌아야 정상)"));
+    int duty = constrain((int)P0.maxSpeed, 0, P0.maxPwm);
+    if (left) driveLR(duty, 0); else driveLR(0, duty);
+    delay(1000);
+    driveLR(0, 0);
+    Serial.println(F("끝"));
+    return;
+  }
   if (strcmp(s, "save") == 0) { EEPROM.put(0, P0); Serial.println(F("저장함")); return; }
   if (strcmp(s, "load") == 0) {
     Params t;
@@ -159,6 +183,9 @@ void handleLine(char *s) {
   else if (strcmp(s, "tmax") == 0)  P0.tmax = v;
   else if (strcmp(s, "a0") == 0)    P0.useA0 = (v != 0) ? 1 : 0;
   else if (strcmp(s, "dir") == 0)   P0.steerDir = (v < 0) ? -1.0 : 1.0;
+  else if (strcmp(s, "invl") == 0)  P0.invL = (v != 0) ? 1 : 0;
+  else if (strcmp(s, "invr") == 0)  P0.invR = (v != 0) ? 1 : 0;
+  else if (strcmp(s, "swap") == 0)  P0.swapLR = (v != 0) ? 1 : 0;
   else {
     Serial.print(F("모르는 명령: "));
     Serial.println(s);
@@ -195,6 +222,18 @@ void setMotor(uint8_t pwmPin, uint8_t dirPin, int &lastDir, int dirVal, int duty
     lastDir = dirVal;
   }
   analogWrite(pwmPin, duty);
+}
+
+// 왼쪽/오른쪽 바퀴 출력 (값: -255~255, + = 전진)
+// 기본: 왼쪽 DIR 8 LOW = 전진, 오른쪽 DIR 9 HIGH = 전진. invl/invr/swap 으로 바꾼다
+void driveLR(int l, int r) {
+  if (P0.swapLR) { int t = l; l = r; r = t; }   // 좌우 채널이 바뀌어 연결된 경우
+  int fwdL = P0.invL ? HIGH : LOW;
+  int fwdR = P0.invR ? LOW : HIGH;
+  if (l < 0) setMotor(5, 8, lastDirL, !fwdL, -l);
+  else       setMotor(5, 8, lastDirL, fwdL, l);
+  if (r < 0) setMotor(6, 9, lastDirR, !fwdR, -r);
+  else       setMotor(6, 9, lastDirR, fwdR, r);
 }
 
 void setup() {
@@ -283,11 +322,7 @@ void loop() {
   PWM_R = constrain(PWM_R, -P0.maxPwm, P0.maxPwm);
 
   if (running) {
-    // 왼쪽: DIR 8 LOW = 전진, 오른쪽: DIR 9 HIGH = 전진
-    if (PWM_L < 0) setMotor(5, 8, lastDirL, HIGH, -PWM_L);
-    else           setMotor(5, 8, lastDirL, LOW, PWM_L);
-    if (PWM_R < 0) setMotor(6, 9, lastDirR, LOW, -PWM_R);
-    else           setMotor(6, 9, lastDirR, HIGH, PWM_R);
+    driveLR(PWM_L, PWM_R);
   } else {
     analogWrite(5, 0);
     analogWrite(6, 0);
