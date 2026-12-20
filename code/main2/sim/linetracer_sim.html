@@ -113,7 +113,7 @@ pre{background:var(--panel);border-radius:10px;padding:12px 14px;font-size:14px;
 <section class="band" style="background:var(--panel)"><div class="wrap">
   <div class="row" style="justify-content:space-between;margin-bottom:10px">
     <h2 style="margin:0">설정값</h2>
-    <div class="row"><button id="defaults">기본값으로</button><button id="copy">C++ 코드로 복사</button></div>
+    <div class="row"><button id="defaults">기본값으로</button><button id="preset230">230 코드 값으로</button><button id="copy">C++ 코드로 복사</button></div>
   </div>
   <div class="grid3" id="params"></div>
   <pre id="cpp" hidden></pre>
@@ -568,6 +568,15 @@ $('params').addEventListener('input', e => {
 });
 $('algo').addEventListener('change', e => { algo = e.target.value; markUsed(); save(); reset(); });
 $('defaults').addEventListener('click', () => { P = {...DEF}; renderParams(); buildTrack(); save(); reset(); });
+// 12/21: code/main2/line_tracer_230 의 지금 값 (코드를 바꾸면 여기도 같이 바꾸기)
+//   PWM 7.8 kHz + 드라이버 지연 0 은 코드가 아니라 로봇 가정 (오실로스코프상 7.8 kHz에서 듀티가 깎이지 않음)
+const PRESET_230 = {BASE_SPEED:230, KP:0.30, KD:0.5, D_SPAN_MS:20, STEER_TABLE:1, STEER_1:150, STEER_2:500, STEER_3:800,
+  KEEP_DIFF:1, MAX_REVERSE:255, MAX_STEP:255, START_RAMP_MS:1000, SPIN_SPEED:130,
+  USE_MARKERS:1, SHARP_SPEED:130, SHARP_KP:0.15, SHARP_KD:0.8, SHARP_TIMEOUT_MS:300, BRAKE_MS:0, RAMP_MS:300, SIDE_TRUST_ERR:1500,
+  ARC_AFTER_MARKER:1, ARC_OUTER:120, ARC_INNER:20, ARC_STOP_MS:1000,
+  DARK_TH:500, LINE_MAX_WIDTH:2, MARKER_MIN_LOOPS:3, MARKER_CONFIRM_LOOPS:5, CROSS_IGNORE_MS:150, TURN_START_ERR:1500, TURN_END_ERR:500, TURN_END_LOOPS:5,
+  PWM_HZ:7812, DRIVER_DELAY_US:0};
+$('preset230').addEventListener('click', () => { algo = 'mk'; $('algo').value = 'mk'; P = {...DEF, ...PRESET_230}; renderParams(); markUsed(); buildTrack(); save(); reset(); });
 function cppText() {
   const name = algo === 'pd' ? 'line_tracer.ino' : 'line_tracer_marker.ino';
   return '// ' + name + ' 2번 튜닝값 (시뮬레이터에서 복사)\n' + SPEC.filter(s => s[8] && (s[7] === 'both' || s[7] === algo)).map(s => {
