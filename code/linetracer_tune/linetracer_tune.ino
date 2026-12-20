@@ -21,6 +21,9 @@
 //   invl 1       왼쪽 모터 회전 방향 뒤집기 (왼쪽 바퀴만 거꾸로 돌 때)
 //   invr 1       오른쪽 모터 회전 방향 뒤집기 (오른쪽 바퀴만 거꾸로 돌 때)
 //   swap 1       좌우 모터 채널 바꾸기 (선 반대쪽 바퀴가 빨라질 때 / 왼쪽 명령에 오른쪽 바퀴가 돌 때)
+//   ow 3         양끝 센서(A0, A6)의 위치 가중치. 키우면 양끝에서 더 세게 꺾는다 (기본 3, 예: 4.5)
+//   edge 0       선이 가장자리로 갈수록 조향을 더 키우는 정도 (기본 0 = 꺼짐, 예: 1.5)
+//                실제 조향 = PID 출력 × (1 + edge × |오차|)
 //   mt l / mt r  모터 시험: 그 바퀴만 sp 속도로 1초 전진 (주행 정지 상태에서)
 //   g            주행 시작   x  정지
 //   save         EEPROM에 저장   load  저장값 불러오기   reset  기본값으로
@@ -37,9 +40,10 @@ struct Params {
   int useA0;
   float steerDir;
   int invL, invR, swapLR;
+  float outerW, edgeGain;
 };
 
-const uint16_t MAGIC = 0x4C55;  // 구조가 바뀌면 번호를 바꿔서 옛 저장값을 무시
+const uint16_t MAGIC = 0x4C56;  // 구조가 바뀌면 번호를 바꿔서 옛 저장값을 무시
 Params P0;                      // 지금 쓰는 값
 
 void setDefaults() {
@@ -59,6 +63,8 @@ void setDefaults() {
   P0.invL = 0;
   P0.invR = 0;
   P0.swapLR = 0;
+  P0.outerW = 3.0;
+  P0.edgeGain = 0.0;
 }
 
 void driveLR(int l, int r);   // 아래에 정의
@@ -96,6 +102,8 @@ void printParams() {
   Serial.print(F("  invl ")); Serial.print(P0.invL);
   Serial.print(F("  invr ")); Serial.print(P0.invR);
   Serial.print(F("  swap ")); Serial.print(P0.swapLR);
+  Serial.print(F("  ow ")); Serial.print(P0.outerW, 2);
+  Serial.print(F("  edge ")); Serial.print(P0.edgeGain, 2);
   if (running) Serial.println(F("  [주행중]"));
   else Serial.println(F("  [정지]"));
 }
@@ -186,6 +194,8 @@ void handleLine(char *s) {
   else if (strcmp(s, "invl") == 0)  P0.invL = (v != 0) ? 1 : 0;
   else if (strcmp(s, "invr") == 0)  P0.invR = (v != 0) ? 1 : 0;
   else if (strcmp(s, "swap") == 0)  P0.swapLR = (v != 0) ? 1 : 0;
+  else if (strcmp(s, "ow") == 0)    P0.outerW = constrain(v, 1.0, 10.0);
+  else if (strcmp(s, "edge") == 0)  P0.edgeGain = constrain(v, 0.0, 10.0);
   else {
     Serial.print(F("모르는 명령: "));
     Serial.println(s);
@@ -287,7 +297,10 @@ void loop() {
     IR[k] = constrain(IR[k], 0.0, 1.0);
 
     IR_SUM += IR[k];
-    IR_WEIGHTED_SUM += (3 - k) * IR[k];
+    float posW = 3 - k;                       // A0 = +3(오른쪽 끝) ... A6 = -3(왼쪽 끝)
+    if (k == 0) posW = P0.outerW;
+    if (k == 6) posW = -P0.outerW;
+    IR_WEIGHTED_SUM += posW * IR[k];
     if (k >= 2 && k <= 4) IR_CENTER_WSUM += CENTER_WEIGHT[k] * IR[k];
   }
 
@@ -302,12 +315,13 @@ void loop() {
     prev_error = 0;
   } else if (IR_SUM > 0.1) {
     float dir_error = P0.steerDir * (IR_WEIGHTED_SUM / IR_SUM);
-    P = dir_error / 3.0;
+    P = dir_error / 3.0;                      // 양끝 가중치를 키우면 |P|가 1을 넘을 수 있다
     I += P * dt;
     I = constrain(I, -MAX_I, MAX_I);
     D = (P - prev_error) / dt;
     prev_error = P;
     float PID_SUM = (P0.Kp * P) + (P0.Ki * I) + (P0.Kd * D);
+    PID_SUM *= (1.0 + P0.edgeGain * fabs(P));  // 가장자리일수록 더 세게
     PWM_L = (int)(FWD_SPEED + (PID_SUM * ROT_SPEED));
     PWM_R = (int)(FWD_SPEED - (PID_SUM * ROT_SPEED));
   } else {
