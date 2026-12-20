@@ -222,8 +222,31 @@ uint8_t pendLoops = 0;       // 후보 뒤 선이 이어진 횟수
 // ---------------------------------------------------------------------
 const bool PWM_7K8 = true;                         // false: 기본 약 980 Hz
 const unsigned long T0_SCALE = PWM_7K8 ? 8 : 1;
-unsigned long msNow() { return millis() / T0_SCALE; }
-unsigned long usNow() { return micros() / T0_SCALE; }
+// 12/21 06:4x 시간 최적화: 그냥 나누면(millis()/8) 원래 값이 한 바퀴 돌 때 숫자가 갑자기 작아져요.
+//  micros()는 실제 약 9분마다 그래서 그 순간 제어 주기가 한 번 어긋남 -> 지난 값과의 차이만 쌓아서 해결.
+//  나머지(8로 안 나눠지는 부분)도 버리지 않고 다음에 더해서 시간이 조금씩 밀리지 않게 함. 나눗셈 대신 비트 이동.
+const uint8_t T0_SHIFT = PWM_7K8 ? 3 : 0;   // 8 = 2^3
+unsigned long msNow() {
+  static unsigned long lastRaw = 0, acc = 0, rem = 0;
+  unsigned long raw = millis();
+  rem += raw - lastRaw; lastRaw = raw;
+  acc += rem >> T0_SHIFT; rem &= (1UL << T0_SHIFT) - 1;
+  return acc;
+}
+unsigned long usNow() {
+  static unsigned long lastRaw = 0, acc = 0, rem = 0;
+  unsigned long raw = micros();
+  rem += raw - lastRaw; lastRaw = raw;
+  acc += rem >> T0_SHIFT; rem &= (1UL << T0_SHIFT) - 1;
+  return acc;
+}
+
+// 12/21 06:4x 드라이버 켜짐 지연 보정: PWM 한 주기마다 드라이버가 늦게 켜지는 시간(약 15 us)만큼 듀티가 깎여요.
+//  980 Hz(주기 1020 us)에서는 약 4, 7.8 kHz(주기 128 us)에서는 약 30이 깎임 (sim 수정기록 참고).
+//  그래서 0이 아닌 명령에만 그만큼 더해서, 속도·KP 같은 튜닝값이 980 Hz 때와 같은 뜻이 되게 함.
+//  실차로 맞추는 법: 바퀴가 겨우 돌기 시작하는 PWM을 980 Hz와 7.8 kHz에서 재고, 그 차이를 DUTY_COMP에 넣기
+const unsigned int DRIVER_DELAY_US = 15;
+const int DUTY_COMP = PWM_7K8 ? (int)(((unsigned long)DRIVER_DELAY_US * 78125UL * 255UL + 5000000UL) / 10000000UL) : 0;   // 약 30
 void waitMs(unsigned long ms) { delay(ms * T0_SCALE); }
 #define millis() msNow()
 #define micros() usNow()
@@ -248,6 +271,7 @@ void driveOne(uint8_t pwmPin, uint8_t dirPin, int speed, bool invert, int8_t &di
     dirState = dir;
   }
   int duty = abs(speed);
+  if (duty > 0) duty = min(255, duty + DUTY_COMP);   // 7.8 kHz 켜짐 지연만큼 보정 (정지 0은 그대로)
   bool dirHigh = dir ? (DIR_FORWARD_LEVEL == HIGH) : (DIR_FORWARD_LEVEL == LOW);
   if (DIR_INVERTS_PWM && dirHigh) duty = 255 - duty;
   analogWrite(pwmPin, duty);
