@@ -6,6 +6,9 @@
 //    06:59 직선 도리도리: 선이 가운데 근처(오차 1000 안쪽)면 KP를 절반으로, 1000~2000에서 서서히 원래 KP로 (2-1b)
 //      오차 2000 이상(곡선)은 예전과 똑같음
 //    07:06 직선 S자(대각선으로 갔다가 늦게 돌아옴 반복): SOFT_KP_RATIO 0.5 -> 0.8, KD 1.5 -> 2.0
+//    07:11 직진은 main1 방식: 선이 가운데(오차 500 안쪽 = main1의 |pos| < 0.5)면 양쪽 같은 속도로 그냥 직진 (STRAIGHT_ERR)
+//      직선 KP 약화(SOFT_KP_RATIO)는 끔(1.0). 그 밖은 PD 그대로라 곡선은 같음
+//    07:11 아예 정지: 선 찾는 시간이 실제 0.13~0.19초뿐이라 포기하고 멈췄음 -> SPIN_STOP_MS 1500 -> 12000, ARC_STOP_MS 1000 -> 8000 (실제 1.5초 / 1초)
 //    D를 키운 이유: 제어 주기가 실제 0.25 ms(2 ms의 1/8)라 한 루프 사이 오차 변화도 1/8 -> KD 1.2는 예전 기준 0.15와 같았음
 //      KD 12 = 예전 2 ms 기준 1.5 (빨라져서 흔들림 대비 1.2보다 조금 크게), SHARP_KD 6.4 = 예전 0.8
 //  (이전) line_tracer_90_fast8.ino  -  line_tracer_90_arc에서 PWM 주파수 8배, 모든 시간 동작 1/8 (2026-12-21)
@@ -103,7 +106,8 @@ const int MAX_SPEED = 255;
 //   오차 < SOFT_ERR_IN  : KP x SOFT_KP_RATIO (직선)
 //   오차 > SOFT_ERR_OUT : KP 그대로 (곡선, 예전과 같음)
 //   그 사이는 서서히 바뀜 (값이 툭 끊기지 않게)
-const float SOFT_KP_RATIO = 0.8;   // 직선에서 KP 배수 (07:06: 0.5 -> 0.8. 0.5는 늦게 알아채서 대각선으로 갔다 크게 돌아오는 S자). 1.0 = 끔
+const float SOFT_KP_RATIO = 1.0;   // 직선에서 KP 배수. 1.0 = 끔 (07:11: main1식 직진 STRAIGHT_ERR로 바꿈. 전 값 0.8)
+const int   STRAIGHT_ERR  = 500;   // 07:11 main1식 직진: 오차가 이 안쪽이면 보정 없이 양쪽 같은 속도 (main1의 |pos| < 0.5와 같음)
 const int   SOFT_ERR_IN   = 1000;  // 센서 한 칸
 const int   SOFT_ERR_OUT  = 2000;  // 센서 두 칸
 const bool KEEP_DIFF = true;   // true: 255 넘친 만큼 반대쪽 바퀴에서 빼서 회전 세기 유지 (false = 예전처럼 그냥 자름)
@@ -121,7 +125,7 @@ const unsigned long RAMP_MS = 300;  // 급커브 뒤 SHARP_SPEED -> BASE_SPEED �
 
 // 2-3. 선을 잃었을 때 제자리 회전
 const int SPIN_SPEED = 130;
-const unsigned long SPIN_STOP_MS = 1500;  // 이만큼 못 찾으면 정지
+const unsigned long SPIN_STOP_MS = 12000;   // 07:11: 1500 -> 12000 (Timer0 8배라 실제 1.5초)  // 이만큼 못 찾으면 정지
 
 // 2-3b. 마커 예고 뒤 선이 끊겼을 때: 제자리 회전 대신 앞으로 가며 곡선으로 돌아 길을 따라감
 //   (선이 그냥 끊긴 일반 상황은 위 2-3처럼 제자리 회전 그대로)
@@ -129,7 +133,7 @@ const bool ARC_AFTER_MARKER = true;       // false: 예전처럼 제자리 회�
 const int  ARC_OUTER = 120;               // 바깥 바퀴 (앞으로)
 const int  ARC_INNER = 20;                // 안쪽 바퀴 (앞으로). 작을수록 급하게 돎, 0 = 안쪽 바퀴 멈춤
                                           //   코너를 못 돌고 바깥으로 나가면 낮추고, 너무 일찍 꺾여 안쪽으로 빠지면 올리기
-const unsigned long ARC_STOP_MS = 1000;   // 이만큼 돌아도 선을 못 찾으면 정지
+const unsigned long ARC_STOP_MS = 8000;    // 07:11: 1000 -> 8000 (실제 1초)   // 이만큼 돌아도 선을 못 찾으면 정지
 const int SIDE_TRUST_ERR = 1500;  // 예고 중 선을 잃었을 때, 마지막 위치가 이만큼
                                   // 한쪽으로 치우쳐 있었으면 마커보다 그쪽을 믿음
 
@@ -331,6 +335,7 @@ void drivePD(int pos, int base, float kp, float kd) {
   else if (ae < SOFT_ERR_OUT)
     kpUse = kp * (SOFT_KP_RATIO + (1.0 - SOFT_KP_RATIO) * (float)(ae - SOFT_ERR_IN) / (float)(SOFT_ERR_OUT - SOFT_ERR_IN));
   float correction = kpUse * error + kd * (error - oldError);
+  if (ae < STRAIGHT_ERR) correction = 0;   // main1식 직진: 선이 가운데면 양쪽 같은 속도
   lastError = error;
   setMotorsPD(base + (int)correction, base - (int)correction);
 }
