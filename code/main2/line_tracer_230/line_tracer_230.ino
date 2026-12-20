@@ -11,6 +11,7 @@
 //  !! 역회전에서 리셋되면 배터리 전압(7.4 V 이상)부터 보고, 그래도 나면 MAX_REVERSE 150
 //  12/21: 지그재그 대책으로 칸별 꺾는 양(2-1b, STEER_TABLE) 추가 - 일반 모드는 KP 대신 150/500/800
 //  12/21 실차 뒤: 3·5번 200 -> 150, 예고 180 -> 130, 마커 뒤 선 끊기면 곡선 주행(2-3b, 팀원 main3 방식)
+//  12/21 직선 와리가리: KD를 20 ms 전 위치와 비교(D_SPAN_MS), KD 0.8 -> 0.5
 //
 //  원본(상태 없는 기본 PD 버전): ../line_tracer/line_tracer.ino  <- 그대로 둠
 //  보드: Arduino Pro or Pro Mini, ATmega328P (5V, 16 MHz)
@@ -85,7 +86,15 @@ const uint8_t LED_PIN = 13;   // 상태 표시. 안 쓰려면 255
 // 2-1. 일반 주행
 int   BASE_SPEED = 230;       // 일반 모드 기본 속도 (0~255). 12/21 시뮬레이터 기준 230
 float KP = 0.30;              // 시뮬: 0.17은 마커 8개대·선 놓침 1번, 0.30이 마커 9~10개. 실차에서 흔들리면 0.25 -> 0.20
-float KD = 0.8;               // 시뮬: 0.8이 가장 나음 (1.2~1.6은 조금 느려짐). 실차에서 출렁이면 1.2
+float KD = 0.5;               // 12/21: D_SPAN_MS 20(아래)과 짝. 직선 와리가리가 남으면 0.6~0.8, 커브에서 굼뜨면 0.4
+// KD 비교 시간 (12/21): D를 '바로 전(2 ms)'이 아니라 '20 ms 전' 위치와 비교
+//   실제 센서는 거의 켜짐/꺼짐이라 선 위치가 계단으로 바뀜 -> 바로 전과 비교하면 칸이 바뀌는 2 ms 한 번만 튀고 끝
+//   20 ms 전과 비교하면 그 효과가 20 ms 동안 이어져서, 비스듬히 가운데로 오고 있을 때 미리 핸들을 풀어 줌
+//   시뮬(센서 점 1 mm + 모터 반응 150 ms로 실제처럼 흔들리는 조건, 직선 2.3초): 2 ms/KD 0.8 넘나듦 9번 -> 20 ms/KD 0.5 1.6번,
+//   같은 시간에 간 거리 758 -> 976 mm. 전체 트랙도 완주 7~8/9 -> 9/9, 선 놓침 3.4 -> 0.2번
+//   2로 두면 예전 방식(바로 전과 비교). 너무 길게(40 이상) + KD 크게 하면 굼떠져서 느려짐
+const unsigned long D_SPAN_MS = 20;
+const uint8_t D_SPAN_LOOPS = (D_SPAN_MS / 2 < 1) ? 1 : (D_SPAN_MS / 2 > 32 ? 32 : D_SPAN_MS / 2);   // 제어 주기 2 ms 기준
 // 2-1b. 칸별 꺾는 양 (12/21): 일반 모드에서 KP x 오차 대신, 선이 어느 센서에 있는지로 꺾는 양을 정함
 //   선이 4번(가운데) 0 / 3·5번(한 칸) STEER_1 / 2·6번(두 칸) STEER_2 / 1·7번(끝) STEER_3, 센서 사이는 직선으로 이음
 //   KP 0.30이면 300 / 600 / 900이라 한 칸만 벗어나도 안쪽 바퀴가 역회전 -> 지그재그. 가운데 쪽을 덜 꺾게 함
@@ -212,6 +221,15 @@ uint16_t calMin[NUM_SENSORS], calMax[NUM_SENSORS];
 int  sensorVal[NUM_SENSORS];     // 0(바닥) ~ 1000(선 위)
 int  lastPos = CENTER;
 int  lastError = 0;
+int  errHist[32];            // 지난 오차 기록 (D_SPAN_LOOPS개, 돌아가며 덮어씀)
+uint8_t errIdx = 0;
+
+// D 기록을 지금 오차로 채움 (출발, 선 다시 찾음 등에서 D가 튀지 않게)
+void setErr(int e) {
+  lastError = e;
+  for (uint8_t i = 0; i < D_SPAN_LOOPS; i++) errHist[i] = e;
+  errIdx = 0;
+}
 int8_t lDirState = -1, rDirState = -1;
 int  lastLeft = 0, lastRight = 0;   // 디버그용
 
@@ -333,7 +351,10 @@ int steerP(int error) {
 void drivePD(int pos, int base, float kp, float kd, bool table) {
   int error = pos - CENTER;
   float p = (table && STEER_TABLE) ? (float)steerP(error) : kp * error;
-  float correction = p + kd * (error - lastError);
+  int past = errHist[errIdx];          // D_SPAN_MS 전 오차
+  float correction = p + kd * (error - past);
+  errHist[errIdx] = error;
+  errIdx = (errIdx + 1) % D_SPAN_LOOPS;
   lastError = error;
   setMotorsPD(base + (int)correction, base - (int)correction);
 }
@@ -740,7 +761,7 @@ void beginRun() {
   readSensors();
   lastPos = weightedPos(0, NUM_SENSORS - 1);
   goodPos = lastPos;
-  lastError = 0;
+  setErr(0);
   mode = M_NORMAL;
   rampActive = false;
   evSide = 0; evLoops = 0; evIsCorner = false;
@@ -924,7 +945,7 @@ void loop() {
 
       if (BRAKE_MS > 0 && ms - armTime < BRAKE_MS) {
         setMotors(-BRAKE_SPEED, -BRAKE_SPEED);   // 짧게 역방향 = 감속
-        lastError = err;
+        setErr(err);
       } else {
         drivePD(s.pos, SHARP_SPEED, SHARP_KP, SHARP_KD, false);
       }
@@ -933,7 +954,7 @@ void loop() {
 
     case M_SPIN: {
       if (s.found) {
-        lastError = s.pos - CENTER;   // D가 튀지 않게
+        setErr(s.pos - CENTER);   // D가 튀지 않게
         backToNormal(ms, F("[일반] 선 다시 찾음"));
         drivePD(s.pos, currentBaseSpeed(ms), KP, KD, true);
         break;

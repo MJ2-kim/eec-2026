@@ -183,6 +183,7 @@ const SPEC = [
   ['drive','STEER_1','선이 3·5번(한 칸)일 때 꺾는 양',0,400,5,50,'mk','const int STEER_1 = {v};'],
   ['drive','STEER_2','선이 2·6번(두 칸)일 때 꺾는 양',0,600,5,180,'mk','const int STEER_2 = {v};'],
   ['drive','STEER_3','선이 1·7번(끝)일 때 꺾는 양',0,800,5,400,'mk','const int STEER_3 = {v};'],
+  ['drive','D_SPAN_MS','KD 비교 시간 ms (12/21, 이만큼 전 위치와 비교. 2 = 바로 전 = 예전 방식)',2,80,2,2,'mk','const unsigned long D_SPAN_MS = {v};'],
   ['drive','KEEP_DIFF','바퀴 차이 유지 (255 넘침을 반대쪽에서 빼기)',0,1,1,1,'both','const bool KEEP_DIFF = {v};'],
   ['drive','MAX_REVERSE','역회전 최대 (12/21, 255 = 제한 없음)',0,255,5,255,'both','const int MAX_REVERSE = {v};'],
   ['drive','MAX_STEP','2 ms당 명령 변화 최대 (12/21, 255 = 제한 없음)',1,255,1,255,'both','const int MAX_STEP = {v};'],
@@ -315,7 +316,16 @@ class MarkerFW {
   // 12/21: 칸별 꺾는 양. 오차 0/1000/2000/3000(가운데/한 칸/두 칸/끝)에서 0/STEER_1/STEER_2/STEER_3, 사이는 직선으로 이음
   steerP(e) { const p = this.p, a = Math.min(Math.abs(e), 3000), pts = [0, p.STEER_1, p.STEER_2, p.STEER_3], i = Math.min(2, Math.floor(a / 1000)), f = (a - i * 1000) / 1000;
     return Math.sign(e) * (pts[i] + (pts[i + 1] - pts[i]) * f); }
-  pd(pos, base, kp, kd, tbl) { const e = pos - CENTER, P = (tbl && this.p.STEER_TABLE) ? this.steerP(e) : kp * e, c = Math.trunc(P + kd * (e - this.lastError)); this.lastError = e; return keepDiff(this.p, base + c, base - c); }
+  // 12/21: D는 D_SPAN_MS 전(제어 주기 2 ms 기준 n번 전) 오차와 비교. 2 ms면 예전과 같음 (바로 전과 비교)
+  //   실제 센서처럼 위치가 계단으로 바뀌면, 바로 전과 비교하는 D는 칸이 바뀌는 2 ms 한 번만 튀어서 흔들림을 못 잡음
+  pd(pos, base, kp, kd, tbl) {
+    const e = pos - CENTER, n = Math.max(1, Math.round((this.p.D_SPAN_MS || 2) / 2));
+    if (!this.eh || this.eh.length !== n) this.eh = new Array(n).fill(this.lastError);
+    const P = (tbl && this.p.STEER_TABLE) ? this.steerP(e) : kp * e, c = Math.trunc(P + kd * (e - this.eh[0]));
+    this.eh.shift(); this.eh.push(e); this.lastError = e;
+    return keepDiff(this.p, base + c, base - c);
+  }
+  setErr(e) { this.lastError = e; if (this.eh) this.eh.fill(e); }   // D가 튀지 않게 기록을 지금 값으로 채움
   base(ms) {
     const p = this.p; if (!this.rampActive) return p.BASE_SPEED;
     const t = ms - this.rampStart;
@@ -365,11 +375,11 @@ class MarkerFW {
       if (this.turnStarted && Math.abs(e) < p.TURN_END_ERR) { if (this.endLoops < 255) this.endLoops++; } else this.endLoops = 0;
       if (this.endLoops >= p.TURN_END_LOOPS) { this.normal(ms, '커브 완료', log); return this.pd(s.pos, this.base(ms), p.KP, p.KD, true); }
       if (ms - this.armTime > p.SHARP_TIMEOUT_MS) { this.normal(ms, '예고 시간 초과', log); return this.pd(s.pos, this.base(ms), p.KP, p.KD, true); }
-      if (p.BRAKE_MS > 0 && ms - this.armTime < p.BRAKE_MS) { this.lastError = e; return [-p.BRAKE_SPEED, -p.BRAKE_SPEED]; }
+      if (p.BRAKE_MS > 0 && ms - this.armTime < p.BRAKE_MS) { this.setErr(e); return [-p.BRAKE_SPEED, -p.BRAKE_SPEED]; }
       return this.pd(s.pos, p.SHARP_SPEED, p.SHARP_KP, p.SHARP_KD);
     }
     // 회전
-    if (s.found) { this.lastError = s.pos - CENTER; this.stopped = false; this.normal(ms, '선 다시 찾음', log); return this.pd(s.pos, this.base(ms), p.KP, p.KD, true); }
+    if (s.found) { this.setErr(s.pos - CENTER); this.stopped = false; this.normal(ms, '선 다시 찾음', log); return this.pd(s.pos, this.base(ms), p.KP, p.KD, true); }
     if (ms - this.spinStart > (this.spinArc ? p.ARC_STOP_MS : SPIN_STOP_MS)) { this.stopped = true; return [0, 0]; }
     return this.spinCmd();
   }
