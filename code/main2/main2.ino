@@ -101,11 +101,15 @@ const unsigned long RAMP_MS = 300;  // 급커브 뒤 SHARP_SPEED -> BASE_SPEED �
 // 2-3. 선을 잃었을 때 제자리 회전
 const int SPIN_SPEED = 130;
 const unsigned long SPIN_STOP_MS = 1500;  // 이만큼 못 찾으면 정지
+const unsigned long LOST_HOLD_MS = 40;    // 12/21 06:4x: 선이 이만큼 짧게 안 보이면 회전하지 않고 마지막 위치 쪽으로 계속 PD
+                                          //   (2 ms 한 번만 놓쳐도 바로 제자리 회전하던 문제. 길게 하면 코너에서 늦게 돎)
 const int SIDE_TRUST_ERR = 1500;  // 예고 중 선을 잃었을 때, 마지막 위치가 이만큼
                                   // 한쪽으로 치우쳐 있었으면 마커보다 그쪽을 믿음
 
 // 2-4. 센서 판단 기준 (실제 트랙에서 DEBUG_PRINT로 보고 조정)
 const int DARK_TH = 500;            // 보정값(0~1000)이 이보다 크면 "검정"
+const int FAINT_TH = 250;           // 12/21 06:4x: 검정(500)인 센서가 하나도 없어도 이보다 진한 센서가 있으면 "선 있음"
+                                    //   (선이 두 센서 사이에 걸치면 둘 다 500 아래로 나와 "선 없음" -> 회전하던 문제)
 const uint8_t LINE_MAX_WIDTH = 2;   // 보통 선 하나가 덮는 센서 수
                                     // 이보다 넓으면 "옆으로 넓어짐"(마커/코너/출발선)
 const uint8_t MARKER_MIN_LOOPS = 3; // 넓어짐이 이만큼 연속돼야 마커로 인정 (잡음 거르기)
@@ -386,7 +390,17 @@ Seen analyze() {
       i++;
     }
   }
-  if (bestA < 0) return s;   // 선 없음 (lastPos는 그대로 유지)
+  if (bestA < 0) {
+    // 12/21: 선이 두 센서 사이에 걸쳐 둘 다 흐리게 보이는 경우 -> 가장 진한 센서 주변으로 위치 계산
+    int8_t m = 0;
+    for (int8_t j = 1; j < (int8_t)NUM_SENSORS; j++) if (sensorVal[j] > sensorVal[m]) m = j;
+    if (sensorVal[m] > FAINT_TH) {
+      s.found = true;
+      s.pos = weightedPos(m - 1, m + 1);
+      lastPos = s.pos;
+    }
+    return s;   // 정말 선 없음이면 lastPos는 그대로 유지
+  }
 
   s.found = true;
   int8_t width = bestB - bestA + 1;
@@ -840,13 +854,22 @@ void loop() {
     evIsCorner = false;
   }
 
+  // ---- 선을 잃은 시간 추적 (12/21): 짧게 놓친 건 회전하지 않고 마지막 위치 쪽으로 계속 달림 ----
+  static bool lostOn = false;
+  static unsigned long lostStart = 0;
+  static int8_t lostHint = 0;        // 선이 사라진 순간의 코너 방향 (회전할 때 씀)
+  if (s.found) lostOn = false;
+  else if (!lostOn) { lostOn = true; lostStart = ms; lostHint = cornerHint; }
+  bool lostShort = lostOn && (ms - lostStart < LOST_HOLD_MS);
+
   // ---- (B) 상태 기계 ----
   switch (mode) {
 
     case M_NORMAL: {
       if (!s.found) {
+        if (lostShort) { drivePD(lastPos, currentBaseSpeed(ms), KP, KD); break; }   // 잠깐 놓침: 마지막 위치 쪽으로
         // 센서 증거: 넓어진 쪽 > 마지막으로 본 쪽
-        int8_t dir = cornerHint != 0 ? cornerHint : (lastPos >= CENTER ? 1 : -1);
+        int8_t dir = lostHint != 0 ? lostHint : (lastPos >= CENTER ? 1 : -1);
         startSpin(dir, ms);
         setMotors(dir * SPIN_SPEED, -dir * SPIN_SPEED);
         break;
@@ -862,11 +885,12 @@ void loop() {
 
     case M_ARMED: {
       if (!s.found) {
+        if (lostShort) { drivePD(lastPos, SHARP_SPEED, SHARP_KP, SHARP_KD); break; }   // 잠깐 놓침
         // 선이 사라짐: 센서 증거가 있으면 그걸 믿고, 없을 때만 예고 방향
         // (마커 없는 함정 코너에서 지난 예고를 믿고 반대로 도는 것 방지)
         int8_t dir = turnDir;
         int lastErr = lastPos - CENTER;
-        if (cornerHint != 0) dir = cornerHint;
+        if (lostHint != 0) dir = lostHint;
         else if (lastErr >  SIDE_TRUST_ERR) dir = 1;
         else if (lastErr < -SIDE_TRUST_ERR) dir = -1;
         startSpin(dir, ms);
