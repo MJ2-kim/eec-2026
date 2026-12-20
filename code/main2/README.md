@@ -5,8 +5,8 @@
 
 | 경로 | 무엇 |
 |---|---|
-| `main2.ino` | **주행 코드, 기본 속도 90** (= line_tracer_90). Arduino IDE에서 `main2` 폴더를 열면 이게 올라가요 |
-| `line_tracer_150/` | 같은 코드, 속도 150 값 (KP 0.17) |
+| `main2.ino` | **주행 코드, 기본 속도 90** (= line_tracer_90), PWM 약 7.8 kHz. Arduino IDE에서 `main2` 폴더를 열면 이게 올라가요 |
+| `line_tracer_150/` | 같은 코드, 속도 150 값 (KP 0.17), PWM 약 7.8 kHz |
 | `line_tracer_60/` | 같은 코드, 속도 60 값 (동작 확인용) |
 | `sensor_tune/` | 센서 보정 전용 (모터 안 씀). `c` 보정 → `k`로 코드용 값 출력, `1`~`7` 한 핀만 보기 |
 | `motor_key_test/` | 키보드로 모터 하나씩 돌리기 (`q` 왼바퀴, `e` 오른바퀴 …) |

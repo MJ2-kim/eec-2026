@@ -12,6 +12,7 @@
 //
 //  원본(상태 없는 기본 PD 버전): ../line_tracer/line_tracer.ino  <- 그대로 둠
 //  보드: Arduino Pro or Pro Mini, ATmega328P (5V, 16 MHz)
+//  PWM: 12/21 약 7.8 kHz로 변경 (0번 항목, PWM_7K8) - main2와 같은 방식
 //
 //  트랙 관찰:
 //   - 급커브 약 5~6 cm 앞, 선 옆에 짧은 가지(마커)가 있음
@@ -211,6 +212,23 @@ int     goodPos = CENTER;    // 마지막으로 "보통 선"(넓어짐 없음)�
 unsigned long crossUntil = 0; // 이 시각까지는 가로선 근처로 봄
 int8_t  pendSide = 0;        // 확인 중인 마커 후보 쪽 (0 = 없음)
 uint8_t pendLoops = 0;       // 후보 뒤 선이 이어진 횟수
+
+// ---------------------------------------------------------------------
+// 0. PWM 주파수 (12/21 추가): 5·6번 핀(Timer0)을 약 7.8 kHz로
+//    16 MHz / 8 / 256 = 7812.5 Hz (기본 분주비 64 = 약 980 Hz)
+//    Timer0은 millis()/micros()/delay()도 써서 8배 빨라짐 -> 아래 매크로로 이 파일의 시간 전체를 보정
+//    (delayMicroseconds는 Timer0을 안 써서 그대로)
+// ---------------------------------------------------------------------
+const bool PWM_7K8 = true;                         // false: 기본 약 980 Hz
+const unsigned long T0_SCALE = PWM_7K8 ? 8 : 1;
+unsigned long msNow() { return millis() / T0_SCALE; }
+unsigned long usNow() { return micros() / T0_SCALE; }
+void waitMs(unsigned long ms) { delay(ms * T0_SCALE); }
+#define millis() msNow()
+#define micros() usNow()
+#define delay(x) waitMs(x)
+// (이 블록은 자료형(Seen, Look) 정의 뒤에 있어야 해요. 파일 맨 위에 두면 아두이노 IDE가 함수 목록을
+//  그 앞에 끼워 넣어서 'Seen' does not name a type 컴파일 오류)
 
 // ---------------------------------------------------------------------
 // 4. 모터
@@ -697,6 +715,7 @@ void endRun(const __FlashStringHelper *why) {
 }
 
 void setup() {
+  if (PWM_7K8) TCCR0B = (TCCR0B & 0b11111000) | 0b010;   // Timer0 분주비 8 -> 5·6번 핀 약 7.8 kHz
   pinMode(L_PWM, OUTPUT); pinMode(L_DIR, OUTPUT);
   pinMode(R_PWM, OUTPUT); pinMode(R_DIR, OUTPUT);
   analogWrite(L_PWM, 0);  analogWrite(R_PWM, 0);
