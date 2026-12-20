@@ -208,6 +208,8 @@ const SPEC = [
   ['robot','SENSOR_PITCH','센서 간격 (mm, 실측 70÷6)',4,20,0.1,11.7,'sim',''],
   ['robot','SENSOR_FWD','바퀴축~센서 거리 (mm, 실측 40)',10,100,1,40,'sim',''],
   ['robot','TAU_MS','모터 반응 시간 (ms)',5,200,5,40,'sim',''],
+  ['robot','PWM_HZ','PWM 주파수 Hz (12/21: 980 = 기본, 7812 = Timer0 분주비 8)',490,20000,1,980,'sim',''],
+  ['robot','DRIVER_DELAY_US','드라이버 켜짐 지연 µs (매 PWM 주기마다 듀티가 깎임, 데드타임 실측 13~16)',0,40,1,15,'sim',''],
   ['robot','DEADBAND','바퀴가 안 도는 최소 PWM (실측 30, 바퀴 띄우고)',0,80,1,30,'sim',''],
   ['robot','LINE_W','트랙 선 폭 (mm, 실측 15)',10,30,0.5,15,'sim',''],
   ['robot','NOISE','센서 잡음 (± 값)',0,60,1,8,'sim',''],
@@ -389,7 +391,11 @@ class Sim {
     }
   }
   wheel(v, cmd, dt) {
-    const p = this.p, a = Math.abs(cmd);
+    const p = this.p;
+    // 12/21: PWM 한 주기마다 드라이버 켜짐 지연(DRIVER_DELAY_US)만큼 실제 듀티가 깎임
+    //   깎이는 PWM 값 = 255 x 지연 x 주파수  (980 Hz, 15 us -> 약 4 / 7812 Hz -> 약 30)
+    const loss = 255 * (p.DRIVER_DELAY_US || 0) * 1e-6 * (p.PWM_HZ || 980);
+    const a = Math.max(0, Math.abs(cmd) - loss);
     const eff = a <= p.DEADBAND ? 0 : (a - p.DEADBAND) / (255 - p.DEADBAND);
     const target = Math.sign(cmd) * eff * this.vmax;
     const tau = (cmd === 0 ? 3 : 1) * p.TAU_MS / 1000;       // PWM 0 = 관성 (브레이크 없음)
