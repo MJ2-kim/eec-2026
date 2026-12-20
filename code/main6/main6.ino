@@ -26,13 +26,14 @@ const uint8_t LED_PIN = 13;
 const uint8_t TRACK = 1;   // 1 = 트랙1, 2 = 트랙2, 0 = 트랙 규칙 끔
 const unsigned long CROSS_HOLD_MS = 150 * 8;
 
-int   BASE_SPEED = 200;
+int   BASE_SPEED = 230;
 float KP = 0.12;
 float KD = 2.0;
 const int MAX_SPEED = 255;
 
 const float SOFT_KP_RATIO = 1.0;
 const int   STRAIGHT_ERR  = 500;
+const int   STRAIGHT_FULL = 1000;
 const int   SOFT_ERR_IN   = 1000;
 const int   SOFT_ERR_OUT  = 2000;
 const bool KEEP_DIFF = true;
@@ -228,8 +229,10 @@ void drivePD(int pos, int base, float kp, float kd) {
   if (ae <= SOFT_ERR_IN) kpUse = kp * SOFT_KP_RATIO;
   else if (ae < SOFT_ERR_OUT)
     kpUse = kp * (SOFT_KP_RATIO + (1.0 - SOFT_KP_RATIO) * (float)(ae - SOFT_ERR_IN) / (float)(SOFT_ERR_OUT - SOFT_ERR_IN));
-  float correction = kpUse * error + kd * (error - oldError);
-  if (ae < STRAIGHT_ERR) correction = 0;
+  float pGain = 1.0;
+  if (ae <= STRAIGHT_ERR) pGain = 0.0;
+  else if (ae < STRAIGHT_FULL) pGain = (float)(ae - STRAIGHT_ERR) / (float)(STRAIGHT_FULL - STRAIGHT_ERR);
+  float correction = pGain * kpUse * error + kd * (error - oldError);
   lastError = error;
   setMotorsPD(base + (int)correction, base - (int)correction);
 }
