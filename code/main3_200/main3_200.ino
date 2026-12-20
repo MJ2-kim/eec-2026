@@ -3,6 +3,8 @@
 //    BASE_SPEED 90 -> 200 / KD 1.2 -> 1.5 / SHARP_KD 0.8. 나머지는 main3 그대로
 //    06:58 잔 도리도리: D를 "한 루프 전"이 아니라 "16루프 전(실제 2 ms 전)" 오차와 비교 (D_SPAN_LOOPS)
 //      -> 예전 2 ms 루프와 같은 D라 KD를 1.5로 되돌림. KD 12로 키웠을 때 0.25 ms마다 센서 잡음까지 커지던 문제
+//    06:59 직선 도리도리: 선이 가운데 근처(오차 1000 안쪽)면 KP를 절반으로, 1000~2000에서 서서히 원래 KP로 (2-1b)
+//      오차 2000 이상(곡선)은 예전과 똑같음
 //    D를 키운 이유: 제어 주기가 실제 0.25 ms(2 ms의 1/8)라 한 루프 사이 오차 변화도 1/8 -> KD 1.2는 예전 기준 0.15와 같았음
 //      KD 12 = 예전 2 ms 기준 1.5 (빨라져서 흔들림 대비 1.2보다 조금 크게), SHARP_KD 6.4 = 예전 0.8
 //  (이전) line_tracer_90_fast8.ino  -  line_tracer_90_arc에서 PWM 주파수 8배, 모든 시간 동작 1/8 (2026-12-21)
@@ -96,6 +98,13 @@ int   BASE_SPEED = 200;       // 일반 모드 기본 속도 (0~255)  <- 12/21: 
 float KP = 0.12;              // 시뮬레이터(속도 90): 0.05면 선을 자주 놓침, 0.08~0.12 완주, 0.12가 마커를 가장 잘 봄
 float KD = 1.5;               // 12/21: D를 실제 2 ms 간격으로 계산하므로 예전 기준 값 그대로. 크게 흔들리면 2, 잔떨림이 남으면 1.2
 const int MAX_SPEED = 255;
+// 2-1b. 직선 도리도리 줄이기 (12/21): 선이 가운데 근처일 때만 KP를 약하게
+//   오차 < SOFT_ERR_IN  : KP x SOFT_KP_RATIO (직선)
+//   오차 > SOFT_ERR_OUT : KP 그대로 (곡선, 예전과 같음)
+//   그 사이는 서서히 바뀜 (값이 툭 끊기지 않게)
+const float SOFT_KP_RATIO = 0.5;   // 직선에서 KP 배수. 아직 흔들리면 0.4, 직선에서 한쪽으로 쏠리면 0.7
+const int   SOFT_ERR_IN   = 1000;  // 센서 한 칸
+const int   SOFT_ERR_OUT  = 2000;  // 센서 두 칸
 const bool KEEP_DIFF = true;   // true: 255 넘친 만큼 반대쪽 바퀴에서 빼서 회전 세기 유지 (false = 예전처럼 그냥 자름)
 
 // 2-2. 마커 / 급커브 예고 모드
@@ -314,7 +323,13 @@ void drivePD(int pos, int base, float kp, float kd) {
   int oldError = errHist[errIdx];          // 16루프(실제 2 ms) 전 오차
   errHist[errIdx] = error;
   errIdx = (errIdx + 1) % D_SPAN_LOOPS;
-  float correction = kp * error + kd * (error - oldError);
+  // 2-1b: 가운데 근처에서는 KP를 약하게 (곡선은 그대로)
+  int ae = abs(error);
+  float kpUse = kp;
+  if (ae <= SOFT_ERR_IN) kpUse = kp * SOFT_KP_RATIO;
+  else if (ae < SOFT_ERR_OUT)
+    kpUse = kp * (SOFT_KP_RATIO + (1.0 - SOFT_KP_RATIO) * (float)(ae - SOFT_ERR_IN) / (float)(SOFT_ERR_OUT - SOFT_ERR_IN));
+  float correction = kpUse * error + kd * (error - oldError);
   lastError = error;
   setMotorsPD(base + (int)correction, base - (int)correction);
 }
