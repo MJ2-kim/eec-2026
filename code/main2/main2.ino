@@ -64,10 +64,11 @@ const bool SENSOR_ON[NUM_SENSORS] = {true, true, true, true, true, true, true};
 // 2026-12-21 05:21 실차 재확인(팀원 저장소 linetracer_final): 6/9로 바꿨더니 선이 왼쪽일 때 왼바퀴가 빨라짐
 //   -> 다시 5/8 = 왼바퀴, 6/9 = 오른바퀴. 업로드 뒤 motor_key_test q(왼) / e(오른)로 꼭 확인
 //   드라이버를 다시 원래대로 끼우면 L=5/8, R=6/9로 되돌리기
-const uint8_t L_PWM = 5;
-const uint8_t L_DIR = 8;
-const uint8_t R_PWM = 6;
-const uint8_t R_DIR = 9;
+// 2026-12-21 밤: 출발하자마자 제자리 회전 -> 7.8 kHz로 잘 달리는 팀원 코드(line_tracer_90_fast8)와 같게 L=6/9, R=5/8로 바꿈
+const uint8_t L_PWM = 6;
+const uint8_t L_DIR = 9;
+const uint8_t R_PWM = 5;
+const uint8_t R_DIR = 8;
 const bool L_INVERT = false;   // "앞으로"인데 뒤로 돌면 true
 const bool R_INVERT = false;
 const uint8_t DIR_FORWARD_LEVEL = LOW;   // 앞으로 = DIR LOW (예제와 같은 약속)
