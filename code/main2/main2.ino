@@ -1,5 +1,5 @@
 // =====================================================================
-//  line_tracer_90.ino  -  마커 버전, 기본 속도 90 세팅 (첫 실차 주행용, 천천히)  (2026-12-21)
+//  main2.ino (= line_tracer_90)  -  마커 버전, 기본 속도 90 세팅 (첫 실차 주행용, 천천히)  (2026-12-21)
 //  line_tracer_150.ino와 코드는 같고 2번 튜닝값만 속도 90에 맞춤
 //  포함: 센서 끄기(1-1), 코드에 넣는 보정값(2-7), 1초 가속 출발(START_RAMP_MS, 2-5), 출발 대기, 보정 저장
 //
@@ -75,11 +75,13 @@ const bool SENSOR_ON[NUM_SENSORS] = {true, true, true, true, true, true, true};
 // 2026-12-18 실측: 보드의 5/8번 채널이 오른바퀴, 6/9번 채널이 왼바퀴에 연결돼 있음 (q/e 테스트)
 // 2026-12-21: 새 메인보드에서는 반대 -> 5/8 = 왼바퀴, 6/9 = 오른바퀴 (팀원 코드가 이 핀으로 주행 성공)
 // 2026-12-21 저녁: 모터 드라이버를 반대로 다시 끼워서 또 바뀜 -> 6/9 = 왼바퀴, 5/8 = 오른바퀴 (팀원 linetracer_final 기준)
+// 2026-12-21 05:21 실차 재확인(팀원 저장소 linetracer_final): 6/9로 바꿨더니 선이 왼쪽일 때 왼바퀴가 빨라짐
+//   -> 다시 5/8 = 왼바퀴, 6/9 = 오른바퀴. 업로드 뒤 motor_key_test q(왼) / e(오른)로 꼭 확인
 //   드라이버를 다시 원래대로 끼우면 L=5/8, R=6/9로 되돌리기
-const uint8_t L_PWM = 6;
-const uint8_t L_DIR = 9;
-const uint8_t R_PWM = 5;
-const uint8_t R_DIR = 8;
+const uint8_t L_PWM = 5;
+const uint8_t L_DIR = 8;
+const uint8_t R_PWM = 6;
+const uint8_t R_DIR = 9;
 const bool L_INVERT = false;   // "앞으로"인데 뒤로 돌면 true
 const bool R_INVERT = false;
 const uint8_t DIR_FORWARD_LEVEL = LOW;   // 앞으로 = DIR LOW (예제와 같은 약속)
@@ -138,7 +140,7 @@ const unsigned long START_RAMP_MS = 1000; // 출발 안전장치: 출발 후 이
                                           // 조향 비율은 그대로 두고 전체 세기만 줄여서, 출발할 때도 선은 따라가요
 const int MAX_REVERSE = 100;          // 12/21 저녁: 역회전 최대 100 (255 = 제한 없음). 리셋되면 80으로
                                       //   아두이노가 리셋됐음 (팀원 코드는 -75까지만 씀). 커브를 못 돌면 100까지 올려 보기
-const int MAX_STEP = 15;              // 12/21: 2 ms마다 바퀴 명령이 바뀔 수 있는 최대 크기 (0 -> 255까지 약 34 ms). 255 = 제한 없음
+const int MAX_STEP = 255;             // 12/21 실차: 제한 풀음 (150에서 반응이 늦어 흔들리고 90보다 느렸음). 255 = 제한 없음
                                       //   앞 <-> 뒤로 바뀔 때 0을 거쳐 부드럽게. 멈춤(0)은 바로 적용
 const bool CALIBRATE_BY_HAND = true;      // 'c' 보정 때 true: 3초 동안 손으로 선 위를 좌우로 밀기 / false: 제자리에서 좌우로 돎
                                           // (12/20: 노트북 선이 꽂힌 채로 모터가 도는 게 위험해서 손 보정. sensor_tune으로 해도 됨)
