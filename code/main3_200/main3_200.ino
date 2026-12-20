@@ -1,6 +1,8 @@
 // =====================================================================
 //  main3_200.ino  -  main3(line_tracer_90_fast8)에서 기본 속도 200, D값 조정 (2026-12-21 06:5x)
-//    BASE_SPEED 90 -> 200 / KD 1.2 -> 12 / SHARP_KD 0.8 -> 6.4. 나머지는 main3 그대로
+//    BASE_SPEED 90 -> 200 / KD 1.2 -> 1.5 / SHARP_KD 0.8. 나머지는 main3 그대로
+//    06:58 잔 도리도리: D를 "한 루프 전"이 아니라 "16루프 전(실제 2 ms 전)" 오차와 비교 (D_SPAN_LOOPS)
+//      -> 예전 2 ms 루프와 같은 D라 KD를 1.5로 되돌림. KD 12로 키웠을 때 0.25 ms마다 센서 잡음까지 커지던 문제
 //    D를 키운 이유: 제어 주기가 실제 0.25 ms(2 ms의 1/8)라 한 루프 사이 오차 변화도 1/8 -> KD 1.2는 예전 기준 0.15와 같았음
 //      KD 12 = 예전 2 ms 기준 1.5 (빨라져서 흔들림 대비 1.2보다 조금 크게), SHARP_KD 6.4 = 예전 0.8
 //  (이전) line_tracer_90_fast8.ino  -  line_tracer_90_arc에서 PWM 주파수 8배, 모든 시간 동작 1/8 (2026-12-21)
@@ -92,7 +94,7 @@ const uint8_t LED_PIN = 13;   // 상태 표시. 안 쓰려면 255
 // 2-1. 일반 주행
 int   BASE_SPEED = 200;       // 일반 모드 기본 속도 (0~255)  <- 12/21: 90 -> 200
 float KP = 0.12;              // 시뮬레이터(속도 90): 0.05면 선을 자주 놓침, 0.08~0.12 완주, 0.12가 마커를 가장 잘 봄
-float KD = 12.0;              // 12/21: 1.2 -> 12 (루프가 8배 빨라 예전 2 ms 기준 1.5와 같음). 흔들리면 16, 바퀴가 덜덜 떨리면 8
+float KD = 1.5;               // 12/21: D를 실제 2 ms 간격으로 계산하므로 예전 기준 값 그대로. 크게 흔들리면 2, 잔떨림이 남으면 1.2
 const int MAX_SPEED = 255;
 const bool KEEP_DIFF = true;   // true: 255 넘친 만큼 반대쪽 바퀴에서 빼서 회전 세기 유지 (false = 예전처럼 그냥 자름)
 
@@ -100,7 +102,7 @@ const bool KEEP_DIFF = true;   // true: 255 넘친 만큼 반대쪽 바퀴에서
 const bool USE_MARKERS = true;   // false: 마커 무시 (일반+회전만)
 int   SHARP_SPEED = 60;          // 예고 모드 속도 (일반보다 느리게)
 float SHARP_KP = 0.12;           // 예고 모드 KP
-float SHARP_KD = 6.4;            // 예고 모드 KD (12/21: 0.8 -> 6.4, 예전 2 ms 기준 0.8과 같음. 크게 올리면 덜덜 떨림 주의)
+float SHARP_KD = 0.8;            // 예고 모드 KD (D를 실제 2 ms 간격으로 계산. 크게 올리면 덜덜 떨림 주의)
 const unsigned long SHARP_TIMEOUT_MS = 300;  // 예고 유지 최대 시간 (400이면 지그재그에서 마커를 놓침 - 시뮬레이터)
                                              // 대략 (마커~코너 6cm + 여유) / 예고 속도
 const unsigned long BRAKE_MS = 0;   // 마커 확인 직후 역방향 감속 시간 (0 = 안 씀)
@@ -209,6 +211,14 @@ uint16_t calMin[NUM_SENSORS], calMax[NUM_SENSORS];
 int  sensorVal[NUM_SENSORS];     // 0(바닥) ~ 1000(선 위)
 int  lastPos = CENTER;
 int  lastError = 0;
+// 12/21: D 계산용 오차 기록. 루프가 실제 0.25 ms라 16루프 전 = 실제 2 ms 전 오차와 비교
+const uint8_t D_SPAN_LOOPS = 16;
+int  errHist[D_SPAN_LOOPS];
+uint8_t errIdx = 0;
+void resetD(int e) {   // D가 튀지 않게 기록을 전부 지금 오차로 채움
+  for (uint8_t i = 0; i < D_SPAN_LOOPS; i++) errHist[i] = e;
+  lastError = e;
+}
 int8_t lDirState = -1, rDirState = -1;
 int  lastLeft = 0, lastRight = 0;   // 디버그용
 
@@ -301,7 +311,10 @@ void setMotorsPD(int left, int right) {
 // PD로 한 번 조향. 오른쪽으로 꺾으려면 왼쪽 바퀴를 빠르게
 void drivePD(int pos, int base, float kp, float kd) {
   int error = pos - CENTER;
-  float correction = kp * error + kd * (error - lastError);
+  int oldError = errHist[errIdx];          // 16루프(실제 2 ms) 전 오차
+  errHist[errIdx] = error;
+  errIdx = (errIdx + 1) % D_SPAN_LOOPS;
+  float correction = kp * error + kd * (error - oldError);
   lastError = error;
   setMotorsPD(base + (int)correction, base - (int)correction);
 }
@@ -706,7 +719,7 @@ void beginRun() {
   readSensors();
   lastPos = weightedPos(0, NUM_SENSORS - 1);
   goodPos = lastPos;
-  lastError = 0;
+  resetD(0);
   mode = M_NORMAL;
   rampActive = false;
   evSide = 0; evLoops = 0; evIsCorner = false;
@@ -893,7 +906,7 @@ void loop() {
 
       if (BRAKE_MS > 0 && ms - armTime < BRAKE_MS) {
         setMotors(-BRAKE_SPEED, -BRAKE_SPEED);   // 짧게 역방향 = 감속
-        lastError = err;
+        resetD(err);
       } else {
         drivePD(s.pos, SHARP_SPEED, SHARP_KP, SHARP_KD);
       }
@@ -902,7 +915,7 @@ void loop() {
 
     case M_SPIN: {
       if (s.found) {
-        lastError = s.pos - CENTER;   // D가 튀지 않게
+        resetD(s.pos - CENTER);   // D가 튀지 않게
         backToNormal(ms, F("[일반] 선 다시 찾음"));
         drivePD(s.pos, currentBaseSpeed(ms), KP, KD);
         break;
