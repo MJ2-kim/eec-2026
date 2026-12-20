@@ -3,6 +3,8 @@
 //  7센서 흰 바닥 대비 하락 비율 판정 + 4단계 조향, 전원 켜고 1.5초 뒤 출발
 //  모터: 5번 PWM + 8번 DIR (L), 6번 PWM + 9번 DIR (R), DIR LOW = 앞으로 (12/21 05:21 실차: 핀 교체를 되돌림)
 //  시리얼 디버그: DEBUG_PRINT = true (115200)
+//  PWM 주파수: 12/21 약 7.8 kHz로 변경 (5·6번 핀 = Timer0 분주비 64 -> 8, 16 MHz / 8 / 256 = 7812.5 Hz)
+//    Timer0은 millis()/delay()도 써서 8배 빨라짐 -> 코드의 시간은 전부 msNow()/waitMs()로 보정
 // =====================================================================
 
 // ==================== 1. 방향 설정 ====================
@@ -34,6 +36,12 @@ const int SHARP_SLOW   = -120;  // A0/A6: 안쪽 역회전 (급커브 대응, 12
 const float WHITE_SCALE[7] = {305.0, 317.0, 318.0, 320.0, 317.0, 302.0, 105.0};
 const float DROP_THRES[7]  = {0.20,  0.12,  0.12,  0.08,  0.15,  0.16,  0.35};
 
+// ==================== 5. PWM 주파수 (12/21 추가) ====================
+const bool PWM_7K8 = true;          // true: 약 7.8 kHz / false: 기본 약 980 Hz
+const unsigned long T0_SCALE = PWM_7K8 ? 8 : 1;   // Timer0이 빨라진 배수
+unsigned long msNow() { return millis() / T0_SCALE; }      // 실제 ms
+void waitMs(unsigned long ms) { delay(ms * T0_SCALE); }    // 실제 ms만큼 기다림
+
 int lastL = 0;
 int lastR = 0;
 unsigned long lastSeenMs = 0;
@@ -46,12 +54,15 @@ void setup() {
   pinMode(DIR_R, OUTPUT);
   pinMode(LED_BUILTIN, OUTPUT);
 
+  // 5·6번 핀 PWM 약 7.8 kHz: Timer0 분주비 8 (CS02:0 = 010)
+  if (PWM_7K8) TCCR0B = (TCCR0B & 0b11111000) | 0b010;
+
   driveMotors(0, 0);
   if (DEBUG_PRINT) Serial.begin(115200);
 
   // 전원 ON 후 1.5초 대기 후 출발
   digitalWrite(LED_BUILTIN, HIGH);
-  delay(1500);
+  waitMs(1500);
   digitalWrite(LED_BUILTIN, LOW);
 }
 
@@ -128,11 +139,11 @@ void loop() {
 
     lastL = pwmL;
     lastR = pwmR;
-    lastSeenMs = millis();
+    lastSeenMs = msNow();
 
   } else {
     // 선을 잠깐 놓치면 0.15초만 직전 조향 유지, 그 이상이면 정지
-    if (millis() - lastSeenMs < 150) {
+    if (msNow() - lastSeenMs < 150) {
       pwmL = lastL;
       pwmR = lastR;
     } else {
@@ -143,8 +154,8 @@ void loop() {
 
   driveMotors(pwmL, pwmR);
 
-  if (DEBUG_PRINT && (millis() - lastPrintMs >= 200)) {
-    lastPrintMs = millis();
+  if (DEBUG_PRINT && (msNow() - lastPrintMs >= 200)) {
+    lastPrintMs = msNow();
     Serial.print("BLK:[");
     for (int i = 0; i < 7; i++) {
       Serial.print(isBlack[i]);
@@ -158,7 +169,7 @@ void loop() {
     Serial.println(pwmR);
   }
 
-  delay(5);
+  waitMs(5);
 }
 
 void driveMotors(int pwmL, int pwmR) {
