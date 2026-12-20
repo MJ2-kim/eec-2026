@@ -39,7 +39,7 @@ const int   SOFT_ERR_OUT  = 2000;
 const bool KEEP_DIFF = true;
 
 const bool USE_MARKERS = true;
-int   SHARP_SPEED = 60;
+int   SHARP_SPEED = 150;
 float SHARP_KP = 0.12;
 float SHARP_KD = 0.8;
 const unsigned long SHARP_TIMEOUT_MS = 300;
@@ -49,7 +49,7 @@ const int BRAKE_SPEED = 120;
 const unsigned long RAMP_MS = 300;
 
 const int SPIN_SPEED = 130;
-const int SEARCH_OUTER = 160;
+const int SEARCH_OUTER = 200;
 const float SEARCH_K0 = 0.3, SEARCH_K1 = 0.0, SEARCH_K2 = -0.5;
 const unsigned long SEARCH_T1 = 50 * 8, SEARCH_T2 = 150 * 8;
 const int SEARCH_SKIP_ERR = 2000;
@@ -58,7 +58,7 @@ const uint8_t CROSS_MIN_WIDTH = 5;
 const unsigned long SPIN_STOP_MS = 12000;
 
 const bool ARC_AFTER_MARKER = true;
-const int  ARC_OUTER = 120;
+const int  ARC_OUTER = 180;
 const int  ARC_INNER = 20;
 
 const unsigned long ARC_STOP_MS = 8000;
