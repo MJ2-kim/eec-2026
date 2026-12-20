@@ -4,11 +4,11 @@
 예전 코드 자체는 GitHub에서 파일 → History로 볼 수 있어요.
 
 ## 2026-12-21 (밤)
+- **150**: PWM 약 **7.8 kHz** 적용 (main2와 같은 방식: Timer0 분주비 8 + millis/micros/delay 보정, 보정 블록은 자료형 정의 뒤). 이제 main2(90)와 150 모두 7.8 kHz, 60만 980 Hz
 - **main2.ino**: 팀원 변경(PWM 약 7.8 kHz, Timer0 분주비 8 + millis/micros/delay 보정, 커밋 3bd3d03)을 최신 90 코드에 합침
 - **main2.ino**: 7.8 kHz 시간 보정 블록(0번)을 파일 맨 위 → 자료형 정의 뒤(4번 앞)로 이동
   - 이유: 맨 위에 함수가 있으면 아두이노 IDE가 함수 목록(프로토타입)을 그 앞에 넣어서 `'Seen' does not name a type` 컴파일 오류. 3bd3d03 버전도 같은 오류였음. 동작은 같음
   - 7.8 kHz 전 버전은 팀원이 `code/sub2`에 보관 (기본 약 980 Hz)
-- `line_tracer_150/`, `line_tracer_60/`은 아직 980 Hz (7.8 kHz 미적용)
 
 ## 2026-12-21 (저녁)
 - **150**: `KP` 0.11 → **0.17**, `MAX_STEP` 40 → **255(제한 없음)**
