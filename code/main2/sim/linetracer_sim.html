@@ -167,7 +167,7 @@ var trackIdx = 0, START = TRACKS[0].start;
 
 // ---------- 설정값 정의 ----------
 // [그룹, 키, 이름, 최소, 최대, 간격, 기본값, 쓰는 펌웨어, C++ 줄]
-const BOOLS = ['USE_MARKERS', 'KEEP_DIFF'];
+const BOOLS = ['USE_MARKERS', 'KEEP_DIFF', 'STEER_TABLE'];
 // PD 결과를 모터로: 한쪽이 255를 넘으면 넘친 만큼 반대쪽에서 빼서 바퀴 차이(=회전)를 지킨다 (.ino의 setMotorsPD와 같음)
 function keepDiff(p, l, r) {
   if (!p.KEEP_DIFF) return [l, r];
@@ -179,6 +179,10 @@ const SPEC = [
   ['drive','BASE_SPEED','기본 속도 (PWM 0~255)',30,255,5,90,'both','int   BASE_SPEED = {v};'],
   ['drive','KP','KP (핸들)',0,0.3,0.005,0.05,'both','float KP = {v};'],
   ['drive','KD','KD (쇼크 업소버)',0,5,0.05,0.8,'both','float KD = {v};'],
+  ['drive','STEER_TABLE','칸별 꺾는 양 사용 (12/21, 일반 모드에서 KP 대신)',0,1,1,0,'mk','const bool STEER_TABLE = {v};'],
+  ['drive','STEER_1','선이 3·5번(한 칸)일 때 꺾는 양',0,400,5,50,'mk','const int STEER_1 = {v};'],
+  ['drive','STEER_2','선이 2·6번(두 칸)일 때 꺾는 양',0,600,5,180,'mk','const int STEER_2 = {v};'],
+  ['drive','STEER_3','선이 1·7번(끝)일 때 꺾는 양',0,800,5,400,'mk','const int STEER_3 = {v};'],
   ['drive','KEEP_DIFF','바퀴 차이 유지 (255 넘침을 반대쪽에서 빼기)',0,1,1,1,'both','const bool KEEP_DIFF = {v};'],
   ['drive','MAX_REVERSE','역회전 최대 (12/21, 255 = 제한 없음)',0,255,5,255,'both','const int MAX_REVERSE = {v};'],
   ['drive','MAX_STEP','2 ms당 명령 변화 최대 (12/21, 255 = 제한 없음)',1,255,1,255,'both','const int MAX_STEP = {v};'],
@@ -213,6 +217,7 @@ const SPEC = [
   ['robot','DEADBAND','바퀴가 안 도는 최소 PWM (실측 30, 바퀴 띄우고)',0,80,1,30,'sim',''],
   ['robot','LINE_W','트랙 선 폭 (mm, 실측 15)',10,30,0.5,15,'sim',''],
   ['robot','NOISE','센서 잡음 (± 값)',0,60,1,8,'sim',''],
+  ['robot','SENSOR_SPOT','센서가 보는 점 지름 mm (12/21, 작을수록 켜짐/꺼짐처럼 반응. 실제 센서는 작게)',0.5,12,0.5,6,'sim',''],
   ['robot','SEED','잡음 씨앗 (같으면 같은 결과)',1,99,1,7,'sim',''],
 ];
 const GROUPS = {drive:['주행 튜닝','두 펌웨어 공통 PD 값이에요.'], marker:['마커 상태 기계','line_tracer_marker에서만 써요.'], robot:['로봇 · 트랙 (추정값)','펌웨어가 아니라 시뮬레이션 쪽 값이에요.']};
@@ -303,7 +308,10 @@ class MarkerFW {
     this.lastPos = s.pos;
     return s;
   }
-  pd(pos, base, kp, kd) { const e = pos - CENTER, c = Math.trunc(kp * e + kd * (e - this.lastError)); this.lastError = e; return keepDiff(this.p, base + c, base - c); }
+  // 12/21: 칸별 꺾는 양. 오차 0/1000/2000/3000(가운데/한 칸/두 칸/끝)에서 0/STEER_1/STEER_2/STEER_3, 사이는 직선으로 이음
+  steerP(e) { const p = this.p, a = Math.min(Math.abs(e), 3000), pts = [0, p.STEER_1, p.STEER_2, p.STEER_3], i = Math.min(2, Math.floor(a / 1000)), f = (a - i * 1000) / 1000;
+    return Math.sign(e) * (pts[i] + (pts[i + 1] - pts[i]) * f); }
+  pd(pos, base, kp, kd, tbl) { const e = pos - CENTER, P = (tbl && this.p.STEER_TABLE) ? this.steerP(e) : kp * e, c = Math.trunc(P + kd * (e - this.lastError)); this.lastError = e; return keepDiff(this.p, base + c, base - c); }
   base(ms) {
     const p = this.p; if (!this.rampActive) return p.BASE_SPEED;
     const t = ms - this.rampStart;
@@ -337,7 +345,7 @@ class MarkerFW {
     if (this.mode === 'N') {
       if (!s.found) { const d = ch || (this.lastPos >= CENTER ? 1 : -1); this.spin(d, ms, log); return [d * p.SPIN_SPEED, -d * p.SPIN_SPEED]; }
       if (p.USE_MARKERS && mk) { this.arm(-mk, ms, log); return this.pd(s.pos, p.SHARP_SPEED, p.SHARP_KP, p.SHARP_KD); }
-      return this.pd(s.pos, this.base(ms), p.KP, p.KD);
+      return this.pd(s.pos, this.base(ms), p.KP, p.KD, true);
     }
     if (this.mode === 'A') {
       if (!s.found) {
@@ -349,13 +357,13 @@ class MarkerFW {
       const e = s.pos - CENTER;
       if (this.turnDir * e > p.TURN_START_ERR || s.ext === this.turnDir) this.turnStarted = true;
       if (this.turnStarted && Math.abs(e) < p.TURN_END_ERR) { if (this.endLoops < 255) this.endLoops++; } else this.endLoops = 0;
-      if (this.endLoops >= p.TURN_END_LOOPS) { this.normal(ms, '커브 완료', log); return this.pd(s.pos, this.base(ms), p.KP, p.KD); }
-      if (ms - this.armTime > p.SHARP_TIMEOUT_MS) { this.normal(ms, '예고 시간 초과', log); return this.pd(s.pos, this.base(ms), p.KP, p.KD); }
+      if (this.endLoops >= p.TURN_END_LOOPS) { this.normal(ms, '커브 완료', log); return this.pd(s.pos, this.base(ms), p.KP, p.KD, true); }
+      if (ms - this.armTime > p.SHARP_TIMEOUT_MS) { this.normal(ms, '예고 시간 초과', log); return this.pd(s.pos, this.base(ms), p.KP, p.KD, true); }
       if (p.BRAKE_MS > 0 && ms - this.armTime < p.BRAKE_MS) { this.lastError = e; return [-p.BRAKE_SPEED, -p.BRAKE_SPEED]; }
       return this.pd(s.pos, p.SHARP_SPEED, p.SHARP_KP, p.SHARP_KD);
     }
     // 회전
-    if (s.found) { this.lastError = s.pos - CENTER; this.stopped = false; this.normal(ms, '선 다시 찾음', log); return this.pd(s.pos, this.base(ms), p.KP, p.KD); }
+    if (s.found) { this.lastError = s.pos - CENTER; this.stopped = false; this.normal(ms, '선 다시 찾음', log); return this.pd(s.pos, this.base(ms), p.KP, p.KD, true); }
     if (ms - this.spinStart > SPIN_STOP_MS) { this.stopped = true; return [0, 0]; }
     return [this.spinDir * p.SPIN_SPEED, -this.spinDir * p.SPIN_SPEED];
   }
@@ -382,7 +390,7 @@ class Sim {
     for (let i = 0; i < 7; i++) {
       const [sx, sy] = this.sensorXY(i);
       const e = sdAt(sx, sy) - this.thr;                       // 선 가장자리까지 거리
-      const frac = Math.min(1, Math.max(0, 0.5 - e / 6));     // 센서 점 지름 약 6 mm
+      const frac = Math.min(1, Math.max(0, 0.5 - e / (this.p.SENSOR_SPOT || 6)));   // 센서 점 지름 (SENSOR_SPOT, 기본 6 mm)
       let raw = Math.round(1000 - 800 * frac + (this.rng() * 2 - 1) * this.p.NOISE);
       raw = Math.min(1023, Math.max(0, raw));
       let v = Math.trunc((raw - 200) * 1000 / 800);

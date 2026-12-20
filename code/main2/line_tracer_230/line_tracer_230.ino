@@ -9,6 +9,7 @@
 //   역회전 제한(100)이 가장 큰 차이: 230으로 커브를 돌 때 안쪽 바퀴를 세게 뒤로 돌려야 함
 //  !! 실제 센서는 거의 켜짐/꺼짐이라 KP가 크면 좌우로 흔들릴 수 있어요. 흔들리면 KP 0.25 -> 0.20
 //  !! 역회전에서 리셋되면 배터리 전압(7.4 V 이상)부터 보고, 그래도 나면 MAX_REVERSE 150
+//  12/21: 지그재그 대책으로 칸별 꺾는 양(2-1b, STEER_TABLE) 추가 - 일반 모드는 KP 대신 200/500/800
 //
 //  원본(상태 없는 기본 PD 버전): ../line_tracer/line_tracer.ino  <- 그대로 둠
 //  보드: Arduino Pro or Pro Mini, ATmega328P (5V, 16 MHz)
@@ -84,6 +85,17 @@ const uint8_t LED_PIN = 13;   // 상태 표시. 안 쓰려면 255
 int   BASE_SPEED = 230;       // 일반 모드 기본 속도 (0~255). 12/21 시뮬레이터 기준 230
 float KP = 0.30;              // 시뮬: 0.17은 마커 8개대·선 놓침 1번, 0.30이 마커 9~10개. 실차에서 흔들리면 0.25 -> 0.20
 float KD = 0.8;               // 시뮬: 0.8이 가장 나음 (1.2~1.6은 조금 느려짐). 실차에서 출렁이면 1.2
+// 2-1b. 칸별 꺾는 양 (12/21): 일반 모드에서 KP x 오차 대신, 선이 어느 센서에 있는지로 꺾는 양을 정함
+//   선이 4번(가운데) 0 / 3·5번(한 칸) STEER_1 / 2·6번(두 칸) STEER_2 / 1·7번(끝) STEER_3, 센서 사이는 직선으로 이음
+//   KP 0.30이면 300 / 600 / 900이라 한 칸만 벗어나도 안쪽 바퀴가 역회전 -> 지그재그. 가운데 쪽을 덜 꺾게 함
+//   시뮬(센서 점 3·6 mm): 200/500/800이 KP 0.30보다 선 놓침·흔들림이 적고 마커도 9.6~9.9개.
+//   가운데를 더 약하게(100~150) 하면 완만한 커브에서 늦게 꺾여 선을 놓침
+//   실차: 직선에서 아직 흔들리면 STEER_1을 200 -> 150, 커브에서 바깥으로 밀리면 STEER_2/3을 올리기
+//   예고 모드(마커 뒤)는 예전처럼 SHARP_KP를 씀. false면 예전 KP 방식
+const bool STEER_TABLE = true;
+const int  STEER_1 = 200;   // 3·5번 (한 칸)
+const int  STEER_2 = 500;   // 2·6번 (두 칸)
+const int  STEER_3 = 800;   // 1·7번 (끝)
 const int MAX_SPEED = 255;
 const bool KEEP_DIFF = true;   // true: 255 넘친 만큼 반대쪽 바퀴에서 빼서 회전 세기 유지 (false = 예전처럼 그냥 자름)
 
@@ -297,9 +309,22 @@ void setMotorsPD(int left, int right) {
 }
 
 // PD로 한 번 조향. 오른쪽으로 꺾으려면 왼쪽 바퀴를 빠르게
-void drivePD(int pos, int base, float kp, float kd) {
+// 칸별 꺾는 양 (2-1b): 오차 0/1000/2000/3000 -> 0/STEER_1/STEER_2/STEER_3, 사이는 직선으로 이음
+int steerP(int error) {
+  const int pts[4] = {0, STEER_1, STEER_2, STEER_3};
+  int a = abs(error);
+  if (a > 3000) a = 3000;
+  uint8_t i = a / 1000;
+  if (i > 2) i = 2;
+  long v = pts[i] + (long)(pts[i + 1] - pts[i]) * (a - i * 1000) / 1000;
+  return error < 0 ? -(int)v : (int)v;
+}
+
+// table = true: 일반 모드 (STEER_TABLE이 켜져 있으면 KP 대신 칸별 꺾는 양)
+void drivePD(int pos, int base, float kp, float kd, bool table) {
   int error = pos - CENTER;
-  float correction = kp * error + kd * (error - lastError);
+  float p = (table && STEER_TABLE) ? (float)steerP(error) : kp * error;
+  float correction = p + kd * (error - lastError);
   lastError = error;
   setMotorsPD(base + (int)correction, base - (int)correction);
 }
@@ -829,10 +854,10 @@ void loop() {
       }
       if (USE_MARKERS && markerSide != 0) {
         arm(-markerSide, ms);   // 마커 반대쪽으로 돌 예정
-        drivePD(s.pos, SHARP_SPEED, SHARP_KP, SHARP_KD);
+        drivePD(s.pos, SHARP_SPEED, SHARP_KP, SHARP_KD, false);
         break;
       }
-      drivePD(s.pos, currentBaseSpeed(ms), KP, KD);
+      drivePD(s.pos, currentBaseSpeed(ms), KP, KD, true);
       break;
     }
 
@@ -865,12 +890,12 @@ void loop() {
 
       if (endLoops >= TURN_END_LOOPS) {
         backToNormal(ms, F("[일반] 커브 완료"));
-        drivePD(s.pos, currentBaseSpeed(ms), KP, KD);
+        drivePD(s.pos, currentBaseSpeed(ms), KP, KD, true);
         break;
       }
       if (ms - armTime > SHARP_TIMEOUT_MS) {
         backToNormal(ms, F("[일반] 예고 시간 초과"));
-        drivePD(s.pos, currentBaseSpeed(ms), KP, KD);
+        drivePD(s.pos, currentBaseSpeed(ms), KP, KD, true);
         break;
       }
 
@@ -878,7 +903,7 @@ void loop() {
         setMotors(-BRAKE_SPEED, -BRAKE_SPEED);   // 짧게 역방향 = 감속
         lastError = err;
       } else {
-        drivePD(s.pos, SHARP_SPEED, SHARP_KP, SHARP_KD);
+        drivePD(s.pos, SHARP_SPEED, SHARP_KP, SHARP_KD, false);
       }
       break;
     }
@@ -887,7 +912,7 @@ void loop() {
       if (s.found) {
         lastError = s.pos - CENTER;   // D가 튀지 않게
         backToNormal(ms, F("[일반] 선 다시 찾음"));
-        drivePD(s.pos, currentBaseSpeed(ms), KP, KD);
+        drivePD(s.pos, currentBaseSpeed(ms), KP, KD, true);
         break;
       }
       if (ms - spinStart > SPIN_STOP_MS) {   // 너무 오래 못 찾음 -> 정지하고 다시 대기
