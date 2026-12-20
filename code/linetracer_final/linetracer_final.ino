@@ -1,7 +1,7 @@
 // =====================================================================
 //  linetracer_final.ino  -  현재 가장 완성된 라인트레이서 (2026-12-21)
 //  7센서 흰 바닥 대비 하락 비율 판정 + 4단계 조향, 전원 켜고 1.5초 뒤 출발
-//  모터: 5번 PWM + 8번 DIR (L), 6번 PWM + 9번 DIR (R), DIR LOW = 앞으로
+//  모터: 12/21 모터드라이버를 반대로 끼움 -> 6번 PWM + 9번 DIR (L), 5번 PWM + 8번 DIR (R), DIR LOW = 앞으로
 //  시리얼 디버그: DEBUG_PRINT = true (115200)
 // =====================================================================
 
@@ -10,6 +10,10 @@ const int STEER_DIR = 1;       // 선을 따라가지 않고 반대로 꺾이면
 
 const int DIR_L_FWD = LOW;      // 왼쪽 바퀴가 뒤로 돌면 HIGH 로 변경
 const int DIR_R_FWD = LOW;     // 오른쪽 바퀴가 뒤로 돌면 LOW 로 변경
+
+// 모터 핀 (12/21: 모터드라이버를 반대로 끼워서 좌우 채널이 바뀜. 원래대로 끼우면 L=5/8, R=6/9로 되돌리기)
+const int PWM_L = 6, DIR_L = 9;
+const int PWM_R = 5, DIR_R = 8;
 
 // ==================== 2. 디버그 스위치 ====================
 // 공중에서 선 댈 때 반응 확인하려면 true (시리얼 115200), 트랙 주행 시 false
@@ -35,10 +39,10 @@ unsigned long lastSeenMs = 0;
 unsigned long lastPrintMs = 0;
 
 void setup() {
-  pinMode(5, OUTPUT); // PWM L
-  pinMode(6, OUTPUT); // PWM R
-  pinMode(8, OUTPUT); // DIR L
-  pinMode(9, OUTPUT); // DIR R
+  pinMode(PWM_L, OUTPUT);
+  pinMode(PWM_R, OUTPUT);
+  pinMode(DIR_L, OUTPUT);
+  pinMode(DIR_R, OUTPUT);
   pinMode(LED_BUILTIN, OUTPUT);
 
   driveMotors(0, 0);
@@ -157,18 +161,18 @@ void loop() {
 
 void driveMotors(int pwmL, int pwmR) {
   if (pwmL >= 0) {
-    digitalWrite(8, DIR_L_FWD);
-    analogWrite(5, constrain(pwmL, 0, 255));
+    digitalWrite(DIR_L, DIR_L_FWD);
+    analogWrite(PWM_L, constrain(pwmL, 0, 255));
   } else {
-    digitalWrite(8, !DIR_L_FWD);
-    analogWrite(5, constrain(-pwmL, 0, 255));
+    digitalWrite(DIR_L, !DIR_L_FWD);
+    analogWrite(PWM_L, constrain(-pwmL, 0, 255));
   }
 
   if (pwmR >= 0) {
-    digitalWrite(9, DIR_R_FWD);
-    analogWrite(6, constrain(pwmR, 0, 255));
+    digitalWrite(DIR_R, DIR_R_FWD);
+    analogWrite(PWM_R, constrain(pwmR, 0, 255));
   } else {
-    digitalWrite(9, !DIR_R_FWD);
-    analogWrite(6, constrain(-pwmR, 0, 255));
+    digitalWrite(DIR_R, !DIR_R_FWD);
+    analogWrite(PWM_R, constrain(-pwmR, 0, 255));
   }
 }
