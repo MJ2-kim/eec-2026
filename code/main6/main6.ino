@@ -49,8 +49,9 @@ const unsigned long RAMP_MS = 300;
 
 const int SPIN_SPEED = 130;
 const int SEARCH_OUTER = 160;
-const float SEARCH_K0 = 0.6, SEARCH_K1 = 0.0, SEARCH_K2 = -0.3;
-const unsigned long SEARCH_T1 = 150 * 8, SEARCH_T2 = 300 * 8;
+const float SEARCH_K0 = 0.3, SEARCH_K1 = 0.0, SEARCH_K2 = -0.5;
+const unsigned long SEARCH_T1 = 50 * 8, SEARCH_T2 = 150 * 8;
+const int SEARCH_SKIP_ERR = 2000;
 const unsigned long LOST_HOLD_MS = 5 * 8;
 const uint8_t CROSS_MIN_WIDTH = 5;
 const unsigned long SPIN_STOP_MS = 12000;
@@ -352,6 +353,7 @@ void startSpin(int8_t dir, unsigned long ms, bool arc) {
   spinDir = dir;
   spinArc = arc;
   spinStart = ms;
+  if (!arc && abs(lastPos - CENTER) > SEARCH_SKIP_ERR) spinStart = ms - SEARCH_T1;
   if (arc) logEvent(F("[회전] 마커 뒤 선 잃음, 곡선으로 돎"), dir);
   else     logEvent(F("[회전] 선 잃음, 제자리 회전"), dir);
   updateLed();
@@ -759,6 +761,7 @@ void loop() {
         spinMotors();
         break;
       }
+      if (TRACK == 1 && (s.ext == 2 || (crossHold && s.ext != 0))) { int b = currentBaseSpeed(ms); setMotors(b, b); break; }
       if (USE_MARKERS && markerSide != 0) {
         arm(-markerSide, ms);
         drivePD(s.pos, SHARP_SPEED, SHARP_KP, SHARP_KD);
