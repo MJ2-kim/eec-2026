@@ -9,7 +9,8 @@
 //   역회전 제한(100)이 가장 큰 차이: 230으로 커브를 돌 때 안쪽 바퀴를 세게 뒤로 돌려야 함
 //  !! 실제 센서는 거의 켜짐/꺼짐이라 KP가 크면 좌우로 흔들릴 수 있어요. 흔들리면 KP 0.25 -> 0.20
 //  !! 역회전에서 리셋되면 배터리 전압(7.4 V 이상)부터 보고, 그래도 나면 MAX_REVERSE 150
-//  12/21: 지그재그 대책으로 칸별 꺾는 양(2-1b, STEER_TABLE) 추가 - 일반 모드는 KP 대신 200/500/800
+//  12/21: 지그재그 대책으로 칸별 꺾는 양(2-1b, STEER_TABLE) 추가 - 일반 모드는 KP 대신 150/500/800
+//  12/21 실차 뒤: 3·5번 200 -> 150, 예고 180 -> 130, 마커 뒤 선 끊기면 곡선 주행(2-3b, 팀원 main3 방식)
 //
 //  원본(상태 없는 기본 PD 버전): ../line_tracer/line_tracer.ino  <- 그대로 둠
 //  보드: Arduino Pro or Pro Mini, ATmega328P (5V, 16 MHz)
@@ -93,7 +94,7 @@ float KD = 0.8;               // 시뮬: 0.8이 가장 나음 (1.2~1.6은 조금
 //   실차: 직선에서 아직 흔들리면 STEER_1을 200 -> 150, 커브에서 바깥으로 밀리면 STEER_2/3을 올리기
 //   예고 모드(마커 뒤)는 예전처럼 SHARP_KP를 씀. false면 예전 KP 방식
 const bool STEER_TABLE = true;
-const int  STEER_1 = 200;   // 3·5번 (한 칸)
+const int  STEER_1 = 150;   // 3·5번 (한 칸). 12/21 실차: 200에서 직선 지그재그가 남아서 150. 더 흔들리면 120 (시뮬: 120 이하는 마커를 덜 봄)
 const int  STEER_2 = 500;   // 2·6번 (두 칸)
 const int  STEER_3 = 800;   // 1·7번 (끝)
 const int MAX_SPEED = 255;
@@ -101,7 +102,7 @@ const bool KEEP_DIFF = true;   // true: 255 넘친 만큼 반대쪽 바퀴에서
 
 // 2-2. 마커 / 급커브 예고 모드
 const bool USE_MARKERS = true;   // false: 마커 무시 (일반+회전만)
-int   SHARP_SPEED = 180;         // 예고 모드 속도. 시뮬: 180이 150보다 약 0.2초 빠름. 커브에서 밖으로 나가면 150 -> 120
+int   SHARP_SPEED = 130;         // 예고 모드 속도. 12/21 실차: 180에서 지그재그 코스 코너를 지나쳐 한 바퀴 돎 -> 130. 커브가 남으면 110
 float SHARP_KP = 0.15;           // 예고 모드 KP
 float SHARP_KD = 0.8;            // 예고 모드 KD (크게 올리면 덜덜 떨림 주의)
 const unsigned long SHARP_TIMEOUT_MS = 300;  // 예고 유지 최대 시간 (400이면 지그재그에서 마커를 놓침 - 시뮬레이터)
@@ -115,6 +116,14 @@ const int SPIN_SPEED = 130;
 const unsigned long SPIN_STOP_MS = 1500;  // 이만큼 못 찾으면 정지
 const int SIDE_TRUST_ERR = 1500;  // 예고 중 선을 잃었을 때, 마지막 위치가 이만큼
                                   // 한쪽으로 치우쳐 있었으면 마커보다 그쪽을 믿음
+
+// 2-3b. 마커 예고 뒤 선이 끊겼을 때: 제자리 회전 대신 앞으로 가며 곡선으로 돎 (12/21, 팀원 main3 방식)
+//   지그재그 코스에서 코너를 지나친 뒤 제자리 회전이 반대로 시작되면 한 바퀴를 돌아서 넣음
+//   (예고 없이 선이 끊긴 일반 상황은 2-3처럼 제자리 회전 그대로)
+const bool ARC_AFTER_MARKER = true;       // false: 예전처럼 제자리 회전
+const int  ARC_OUTER = 120;               // 바깥 바퀴 (앞으로)
+const int  ARC_INNER = 20;                // 안쪽 바퀴 (앞으로). 작을수록 급하게. 코너를 못 돌고 바깥으로 나가면 낮추기
+const unsigned long ARC_STOP_MS = 1000;   // 이만큼 돌아도 선을 못 찾으면 정지
 
 // 2-4. 센서 판단 기준 (실제 트랙에서 DEBUG_PRINT로 보고 조정)
 const int DARK_TH = 500;            // 보정값(0~1000)이 이보다 크면 "검정"
@@ -452,12 +461,26 @@ void arm(int8_t dir, unsigned long ms) {
   updateLed();
 }
 
-void startSpin(int8_t dir, unsigned long ms) {
+bool spinArc = false;   // true = 곡선 주행(마커 뒤), false = 제자리 회전
+
+void startSpin(int8_t dir, unsigned long ms, bool arc) {
   mode = M_SPIN;
   spinDir = dir;
+  spinArc = arc;
   spinStart = ms;
-  logEvent(F("[회전] 선 잃음, 회전"), dir);
+  if (arc) logEvent(F("[곡선] 마커 뒤 선 잃음, 곡선으로 돎"), dir);
+  else     logEvent(F("[회전] 선 잃음, 회전"), dir);
   updateLed();
+}
+
+// 회전 중 모터: 곡선이면 바깥 바퀴 ARC_OUTER + 안쪽 ARC_INNER (둘 다 앞으로), 아니면 제자리 회전
+void spinMotors() {
+  if (spinArc) {
+    if (spinDir > 0) setMotors(ARC_OUTER, ARC_INNER);   // 우회전: 왼쪽 바퀴가 바깥
+    else             setMotors(ARC_INNER, ARC_OUTER);   // 좌회전: 오른쪽 바퀴가 바깥
+  } else {
+    setMotors(spinDir * SPIN_SPEED, -spinDir * SPIN_SPEED);
+  }
 }
 
 void backToNormal(unsigned long ms, const __FlashStringHelper *why) {
@@ -848,8 +871,8 @@ void loop() {
       if (!s.found) {
         // 센서 증거: 넓어진 쪽 > 마지막으로 본 쪽
         int8_t dir = cornerHint != 0 ? cornerHint : (lastPos >= CENTER ? 1 : -1);
-        startSpin(dir, ms);
-        setMotors(dir * SPIN_SPEED, -dir * SPIN_SPEED);
+        startSpin(dir, ms, false);
+        spinMotors();
         break;
       }
       if (USE_MARKERS && markerSide != 0) {
@@ -870,8 +893,8 @@ void loop() {
         if (cornerHint != 0) dir = cornerHint;
         else if (lastErr >  SIDE_TRUST_ERR) dir = 1;
         else if (lastErr < -SIDE_TRUST_ERR) dir = -1;
-        startSpin(dir, ms);
-        setMotors(dir * SPIN_SPEED, -dir * SPIN_SPEED);
+        startSpin(dir, ms, ARC_AFTER_MARKER);   // 마커 뒤 끊김 = 코너 -> 곡선 주행
+        spinMotors();
         break;
       }
       if (markerSide != 0) {
@@ -915,11 +938,11 @@ void loop() {
         drivePD(s.pos, currentBaseSpeed(ms), KP, KD, true);
         break;
       }
-      if (ms - spinStart > SPIN_STOP_MS) {   // 너무 오래 못 찾음 -> 정지하고 다시 대기
+      if (ms - spinStart > (spinArc ? ARC_STOP_MS : SPIN_STOP_MS)) {   // 너무 오래 못 찾음 -> 정지하고 다시 대기
         endRun(F("[정지] 선을 못 찾음 -> 다시 대기 (다시 출발하려면 출발 신호부터)"));
         return;
       }
-      setMotors(spinDir * SPIN_SPEED, -spinDir * SPIN_SPEED);
+      spinMotors();
       break;
     }
   }

@@ -167,7 +167,7 @@ var trackIdx = 0, START = TRACKS[0].start;
 
 // ---------- 설정값 정의 ----------
 // [그룹, 키, 이름, 최소, 최대, 간격, 기본값, 쓰는 펌웨어, C++ 줄]
-const BOOLS = ['USE_MARKERS', 'KEEP_DIFF', 'STEER_TABLE'];
+const BOOLS = ['USE_MARKERS', 'KEEP_DIFF', 'STEER_TABLE', 'ARC_AFTER_MARKER'];
 // PD 결과를 모터로: 한쪽이 255를 넘으면 넘친 만큼 반대쪽에서 빼서 바퀴 차이(=회전)를 지킨다 (.ino의 setMotorsPD와 같음)
 function keepDiff(p, l, r) {
   if (!p.KEEP_DIFF) return [l, r];
@@ -189,6 +189,10 @@ const SPEC = [
   ['drive','START_RAMP_MS','출발 가속 시간 ms (12/21, 0 = 안 씀)',0,3000,100,0,'both','const unsigned long START_RAMP_MS = {v};'],
   ['drive','LOST_TURN_SPEED','선 잃었을 때 회전 속도',50,255,5,150,'pd','const int LOST_TURN_SPEED = {v};'],
   ['drive','SPIN_SPEED','선 잃었을 때 회전 속도',50,255,5,130,'mk','const int SPIN_SPEED = {v};'],
+  ['marker','ARC_AFTER_MARKER','마커 뒤 선이 끊기면 곡선으로 돎 (12/21, 팀원 main3 방식. 끄면 제자리 회전)',0,1,1,0,'mk','const bool ARC_AFTER_MARKER = {v};'],
+  ['marker','ARC_OUTER','곡선 주행 바깥 바퀴',0,255,5,120,'mk','const int  ARC_OUTER = {v};'],
+  ['marker','ARC_INNER','곡선 주행 안쪽 바퀴 (앞으로, 작을수록 급하게)',-100,200,5,20,'mk','const int  ARC_INNER = {v};'],
+  ['marker','ARC_STOP_MS','곡선 주행으로 못 찾으면 정지 (ms)',200,3000,100,1000,'mk','const unsigned long ARC_STOP_MS = {v};'],
   ['marker','USE_MARKERS','마커 사용',0,1,1,1,'mk','const bool USE_MARKERS = {v};'],
   ['marker','SHARP_SPEED','예고 모드 속도',20,255,5,60,'mk','int   SHARP_SPEED = {v};'],
   ['marker','SHARP_KP','예고 모드 KP',0,0.4,0.005,0.09,'mk','float SHARP_KP = {v};'],
@@ -319,7 +323,9 @@ class MarkerFW {
     return p.SHARP_SPEED + Math.trunc((p.BASE_SPEED - p.SHARP_SPEED) * t / p.RAMP_MS);
   }
   arm(dir, ms, log) { Object.assign(this, {mode: 'A', turnDir: dir, armTime: ms, turnStarted: false, endLoops: 0}); log('[예고] 곧 ' + (dir > 0 ? '우회전' : '좌회전'), 'arm'); }
-  spin(dir, ms, log) { Object.assign(this, {mode: 'S', spinDir: dir, spinStart: ms}); log('[회전] 선 잃음 → ' + sideName(dir) + '으로', 'spin'); }
+  spin(dir, ms, log, arc) { Object.assign(this, {mode: 'S', spinDir: dir, spinStart: ms, spinArc: !!arc}); log((arc ? '[곡선] 마커 뒤 선 잃음 → ' : '[회전] 선 잃음 → ') + sideName(dir) + '으로', 'spin'); }
+  // 회전 중 모터: 곡선이면 바깥 바퀴 ARC_OUTER, 안쪽 ARC_INNER (둘 다 앞으로), 아니면 제자리 회전
+  spinCmd() { const p = this.p, d = this.spinDir; if (this.spinArc) return d > 0 ? [p.ARC_OUTER, p.ARC_INNER] : [p.ARC_INNER, p.ARC_OUTER]; return [d * p.SPIN_SPEED, -d * p.SPIN_SPEED]; }
   normal(ms, why, log) { Object.assign(this, {mode: 'N', rampStart: ms, rampActive: true}); log('[일반] ' + why, 'normal'); }
   step(sv, ms, log) {
     const p = this.p, s = this.analyze(sv, ms);
@@ -351,7 +357,7 @@ class MarkerFW {
       if (!s.found) {
         let d = this.turnDir; const le = this.lastPos - CENTER;
         if (ch) d = ch; else if (le > p.SIDE_TRUST_ERR) d = 1; else if (le < -p.SIDE_TRUST_ERR) d = -1;
-        this.spin(d, ms, log); return [d * p.SPIN_SPEED, -d * p.SPIN_SPEED];
+        this.spin(d, ms, log, p.ARC_AFTER_MARKER); return this.spinCmd();
       }
       if (mk) this.arm(-mk, ms, log);
       const e = s.pos - CENTER;
@@ -364,8 +370,8 @@ class MarkerFW {
     }
     // 회전
     if (s.found) { this.lastError = s.pos - CENTER; this.stopped = false; this.normal(ms, '선 다시 찾음', log); return this.pd(s.pos, this.base(ms), p.KP, p.KD, true); }
-    if (ms - this.spinStart > SPIN_STOP_MS) { this.stopped = true; return [0, 0]; }
-    return [this.spinDir * p.SPIN_SPEED, -this.spinDir * p.SPIN_SPEED];
+    if (ms - this.spinStart > (this.spinArc ? p.ARC_STOP_MS : SPIN_STOP_MS)) { this.stopped = true; return [0, 0]; }
+    return this.spinCmd();
   }
 }
 
