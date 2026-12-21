@@ -14,7 +14,8 @@
 //  12/21 직선 와리가리: KD를 20 ms 전 위치와 비교(D_SPAN_MS), KD 0.8 -> 0.5
 //  12/21 직선 잔떨림: D 비교 40 ms, KD 0.25, 예고 KD 0.2  (= 후보 2, line_tracer_230_c2)
 //  12/21 예고 150 실차: 떨림 늘고 느려지고 한 바퀴 회전까지 -> 후보 2(예고 130)로 되돌림
-//  12/21 후보 2 재시험(10:24, 8.0~8.4 V): 직각 코너 지나쳐 180° 회전 -> 선 놓치면 80 ms 뒤로 간 뒤 회전 (LOST_BACK_MS)
+//  12/21 뒤로 간 뒤 회전(LOST_BACK) 실차: 앞뒤로 덜덜거려서 폐기
+//  12/21 지금 시험: 후보 2 + KP 0.22(칸별 표 끔), KD 0.21, 역회전 최대 150, 예고 180
 //
 //  원본(상태 없는 기본 PD 버전): ../line_tracer/line_tracer.ino  <- 그대로 둠
 //  보드: Arduino Pro or Pro Mini, ATmega328P (5V, 16 MHz)
@@ -88,8 +89,8 @@ const uint8_t LED_PIN = 13;   // 상태 표시. 안 쓰려면 255
 // ---------------------------------------------------------------------
 // 2-1. 일반 주행
 int   BASE_SPEED = 230;       // 일반 모드 기본 속도 (0~255). 12/21 시뮬레이터 기준 230
-float KP = 0.30;              // 시뮬: 0.17은 마커 8개대·선 놓침 1번, 0.30이 마커 9~10개. 실차에서 흔들리면 0.25 -> 0.20
-float KD = 0.25;              // 12/21: D_SPAN_MS 40(아래)과 짝. 직선 잔떨림 대책으로 0.5 -> 0.25 (아래 설명)
+float KP = 0.22;              // 12/21 실차 시험: 칸별 표를 끄고 KP로 조향 (한 칸 220 / 두 칸 440 / 끝 660)
+float KD = 0.21;              // 12/21 실차 시험: 0.25 -> 0.21 (D_SPAN_MS 40과 짝)
 // KD 비교 시간 (12/21): D를 '바로 전(2 ms)'이 아니라 '20 ms 전' 위치와 비교
 //   실제 센서는 거의 켜짐/꺼짐이라 선 위치가 계단으로 바뀜 -> 바로 전과 비교하면 칸이 바뀌는 2 ms 한 번만 튀고 끝
 //   20 ms 전과 비교하면 그 효과가 20 ms 동안 이어져서, 비스듬히 가운데로 오고 있을 때 미리 핸들을 풀어 줌
@@ -108,7 +109,7 @@ const uint8_t D_SPAN_LOOPS = (D_SPAN_MS / 2 < 1) ? 1 : (D_SPAN_MS / 2 > 32 ? 32 
 //   가운데를 더 약하게(100~150) 하면 완만한 커브에서 늦게 꺾여 선을 놓침
 //   실차: 직선에서 아직 흔들리면 STEER_1을 200 -> 150, 커브에서 바깥으로 밀리면 STEER_2/3을 올리기
 //   예고 모드(마커 뒤)는 예전처럼 SHARP_KP를 씀. false면 예전 KP 방식
-const bool STEER_TABLE = true;
+const bool STEER_TABLE = false;  // 12/21: KP 0.22 시험. true면 아래 표를 쓰고 KP는 무시됨 (후보 2 = true)
 const int  STEER_1 = 130;   // 3·5번 (한 칸). 12/21 실차: 150에서 좌우 보정은 잡혔지만 직선 감속이 남아 130. 오른쪽 아래 마커 없는 직각 코너에서 선을 놓치면 150으로
 const int  STEER_2 = 500;   // 2·6번 (두 칸)
 const int  STEER_3 = 800;   // 1·7번 (끝)
@@ -117,7 +118,7 @@ const bool KEEP_DIFF = true;   // true: 255 넘친 만큼 반대쪽 바퀴에서
 
 // 2-2. 마커 / 급커브 예고 모드
 const bool USE_MARKERS = true;   // false: 마커 무시 (일반+회전만)
-int   SHARP_SPEED = 130;         // 예고 모드 속도. 12/21 실차: 150으로 올렸더니 지그재그에서 한 바퀴 돎 -> 130 고정
+int   SHARP_SPEED = 180;         // 12/21 실차 시험: 130 -> 180 (150은 한 번 실패했음). 지그재그에서 지나치면 130
 float SHARP_KP = 0.15;           // 예고 모드 KP
 float SHARP_KD = 0.2;            // 예고 모드 KD. 12/21: D 비교 시간 40 ms에 맞춰 0.8 -> 0.2 (0.8이면 커브에서 굼떠서 트랙1 0.7초 느림 - 시뮬)
 const unsigned long SHARP_TIMEOUT_MS = 300;  // 예고 유지 최대 시간 (400이면 지그재그에서 마커를 놓침 - 시뮬레이터)
@@ -129,11 +130,6 @@ const unsigned long RAMP_MS = 300;  // 급커브 뒤 SHARP_SPEED -> BASE_SPEED �
 // 2-3. 선을 잃었을 때 제자리 회전
 const int SPIN_SPEED = 130;
 const unsigned long SPIN_STOP_MS = 1500;  // 이만큼 못 찾으면 정지
-// 12/21 실차(10:24 영상): 오른쪽 마커 없는 직각 코너를 지나친 뒤 제자리 회전 -> 센서(바퀴축 4 cm 앞)가 나가는 길에 안 닿고
-//   180° 돌아 들어온 길을 잡아서 거꾸로 감. -> 예고 없이 선을 놓치면 회전 전에 잠깐 뒤로 가서 센서를 코너 위로 되돌림
-//   시뮬: 다시 찾느라 도는 각도 30° -> 8~12°, 한 바퀴 +0.1초. 마커 뒤 곡선 주행(2-3b)에는 안 씀
-const unsigned long LOST_BACK_MS = 80;     // 0 = 안 씀 (예전처럼 바로 회전). 코너에서 아직 지나치면 120
-const int LOST_BACK_SPEED = 180;           // 그때 뒤로 가는 속도
 const int SIDE_TRUST_ERR = 1500;  // 예고 중 선을 잃었을 때, 마지막 위치가 이만큼
                                   // 한쪽으로 치우쳐 있었으면 마커보다 그쪽을 믿음
 
@@ -165,7 +161,7 @@ const unsigned long LOOP_US = 2000;       // 제어 주기 2 ms
 const unsigned int  DEAD_TIME_US = 100;   // 방향 바꿀 때 PWM 0 유지 시간
 const unsigned long START_RAMP_MS = 1000; // 출발 안전장치: 출발 후 이 시간 동안 모터 출력을 0% -> 100%로 천천히 올림 (0 = 안 씀)
                                           // 조향 비율은 그대로 두고 전체 세기만 줄여서, 출발할 때도 선은 따라가요
-const int MAX_REVERSE = 255;          // 역회전 제한 없음 (230에서는 100이면 커브를 덜 꺾어서 선을 놓침 - 시뮬). 리셋되면 150
+const int MAX_REVERSE = 150;          // 12/21 실차 시험: 255 -> 150. 코너에서 덜 꺾이면 255로
                                       //   아두이노가 리셋됐음 (팀원 코드는 -75까지만 씀). 커브를 못 돌면 100까지 올려 보기
 const int MAX_STEP = 255;             // 12/21 실차: 제한 없음. 핸들이 자잘하게 떨리면 40 -> 25
                                       //   앞 <-> 뒤로 바뀔 때 0을 거쳐 부드럽게. 멈춤(0)은 바로 적용
@@ -494,25 +490,19 @@ void arm(int8_t dir, unsigned long ms) {
 }
 
 bool spinArc = false;   // true = 곡선 주행(마커 뒤), false = 제자리 회전
-unsigned long backUntil = 0;   // 이 시각까지는 회전 대신 뒤로 (LOST_BACK_MS)
 
 void startSpin(int8_t dir, unsigned long ms, bool arc) {
   mode = M_SPIN;
   spinDir = dir;
   spinArc = arc;
   spinStart = ms;
-  backUntil = arc ? ms : ms + LOST_BACK_MS;   // 예고 없이 놓쳤을 때만 먼저 뒤로
   if (arc) logEvent(F("[곡선] 마커 뒤 선 잃음, 곡선으로 돎"), dir);
   else     logEvent(F("[회전] 선 잃음, 회전"), dir);
   updateLed();
 }
 
 // 회전 중 모터: 곡선이면 바깥 바퀴 ARC_OUTER + 안쪽 ARC_INNER (둘 다 앞으로), 아니면 제자리 회전
-void spinMotors(unsigned long ms) {
-  if (!spinArc && (long)(backUntil - ms) > 0) {   // 먼저 뒤로 (센서를 코너 위로)
-    setMotors(-LOST_BACK_SPEED, -LOST_BACK_SPEED);
-    return;
-  }
+void spinMotors() {
   if (spinArc) {
     if (spinDir > 0) setMotors(ARC_OUTER, ARC_INNER);   // 우회전: 왼쪽 바퀴가 바깥
     else             setMotors(ARC_INNER, ARC_OUTER);   // 좌회전: 오른쪽 바퀴가 바깥
@@ -910,7 +900,7 @@ void loop() {
         // 센서 증거: 넓어진 쪽 > 마지막으로 본 쪽
         int8_t dir = cornerHint != 0 ? cornerHint : (lastPos >= CENTER ? 1 : -1);
         startSpin(dir, ms, false);
-        spinMotors(ms);
+        spinMotors();
         break;
       }
       if (USE_MARKERS && markerSide != 0) {
@@ -932,7 +922,7 @@ void loop() {
         else if (lastErr >  SIDE_TRUST_ERR) dir = 1;
         else if (lastErr < -SIDE_TRUST_ERR) dir = -1;
         startSpin(dir, ms, ARC_AFTER_MARKER);   // 마커 뒤 끊김 = 코너 -> 곡선 주행
-        spinMotors(ms);
+        spinMotors();
         break;
       }
       if (markerSide != 0) {
@@ -980,7 +970,7 @@ void loop() {
         endRun(F("[정지] 선을 못 찾음 -> 다시 대기 (다시 출발하려면 출발 신호부터)"));
         return;
       }
-      spinMotors(ms);
+      spinMotors();
       break;
     }
   }
