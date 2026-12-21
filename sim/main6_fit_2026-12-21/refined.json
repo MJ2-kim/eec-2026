@@ -1,0 +1,46 @@
+{
+ "v": {
+  "BASE_SPEED": 230,
+  "KP": 0.171,
+  "KD": 0.68,
+  "D_SPAN_LOOPS": 4,
+  "STRAIGHT_ERR": 400,
+  "STRAIGHT_FULL": 700,
+  "SEARCH_OUTER": 200,
+  "SEARCH_K0": 0.11,
+  "SEARCH_K2": -0.81,
+  "SEARCH_T1": 800,
+  "SEARCH_T2": 1000,
+  "SHARP_SPEED": 170,
+  "SHARP_KP": 0.244,
+  "MAX_STEP": 10,
+  "MAX_REVERSE": 150,
+  "USE_MARKERS": 1,
+  "ARC_OUTER": 260,
+  "ARC_INNER": -120
+ },
+ "r": {
+  "score": 15.662286336388906,
+  "fails": 0,
+  "t": 13.887506944465247,
+  "flips": 9,
+  "offMax": 8.495587838473167,
+  "worst": 12.819319504204245
+ },
+ "base": {
+  "score": 19.665575000826333,
+  "fails": 0,
+  "t": 16.162055555561874,
+  "flips": 16,
+  "offMax": 22.070388905289214,
+  "worst": 39.25
+ },
+ "main6": {
+  "score": 915.3664343257213,
+  "fails": 9,
+  "t": 12.305541666679918,
+  "flips": 11.38888888888889,
+  "offMax": 27.05118651416203,
+  "worst": 39.25
+ }
+}
