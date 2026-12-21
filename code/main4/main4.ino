@@ -1,173 +1,275 @@
-// main4 = main6 커밋 a6ce482 시점 (속도 230, 직선 D 유지, 마커 감속 60 / 곡선 바깥 120 / 선 찾기 바깥 160)
-// main6: main5 + 선 놓치면 제자리 회전 대신 곡선으로 찾기, 짧게 놓친 건 무시, 트랙1 넓은 검정 = 교차로
-// 시간 값은 전부 실제 시간 x 8 (Timer0 분주비 8, PWM 약 7.8 kHz)
+// =====================================================================
+//  main4.ino = main2.ino + 3점 보간 위치(peakPos, 12/21)
+//  main2.ino (= line_tracer_90)  -  마커 버전, 기본 속도 90 세팅 (첫 실차 주행용, 천천히)  (2026-12-21)
+//  line_tracer_150.ino와 코드는 같고 2번 튜닝값만 속도 90에 맞춤
+//  포함: 센서 끄기(1-1), 코드에 넣는 보정값(2-7), 1초 가속 출발(START_RAMP_MS, 2-5), 출발 대기, 보정 저장
+//
+//  [속도 90 값 고른 근거 - 시뮬레이터, 12/20 실측 치수, 12/21]
+//   KP 0.05/0.08/0.1/0.12 x KD 0.8/1.2 x 예고 속도 60/75 x 예고 시간 300/400/500 를 돌려 봄
+//   -> 고른 값 (KP 0.12, KD 1.2, 예고 60 / 0.12, 시간 300): 잡음 8/25/45, 씨앗 4개 모두 완주, 선 놓침 0번
+//      트랙 1 약 35~37초 (마커 10개 중 8~10개), 트랙 2 약 33~34초 (교차로 직진)
+//   KP 0.05(예전 기본값)는 트랙 1에서 선을 여러 번 놓치고 한 번은 완주 실패
+//   이 버전으로 실제 로봇이 한 바퀴 도는 걸 먼저 확인한 뒤 line_tracer_150으로 올라가기
+//
+//  원본(상태 없는 기본 PD 버전): ../line_tracer/line_tracer.ino  <- 그대로 둠
+//  보드: Arduino Pro or Pro Mini, ATmega328P (5V, 16 MHz)
+//  PWM: 12/21 약 7.8 kHz로 변경 (0번 항목, PWM_7K8)
+//
+//  트랙 관찰:
+//   - 급커브 약 5~6 cm 앞, 선 옆에 짧은 가지(마커)가 있음
+//   - 마커가 왼쪽 -> 곧 우회전 / 마커가 오른쪽 -> 곧 좌회전
+//   - 함정: 우측 하단의 각진 좌회전 코너는 마커가 없음
+//
+//  원칙: "마커는 힌트, 센서가 우선"
+//   - 선이 보이면 항상 센서(PD)를 따라감. 마커는 속도/게인만 바꿈
+//   - 선을 잃었을 때도 센서가 본 증거(넓어진 쪽, 마지막 위치)가 먼저,
+//     증거가 없을 때만 마커가 알려준 방향을 씀
+//
+//  상태 (LED: 일반=꺼짐, 예고/회전=켜짐)
+//   [일반] --마커 확인--> [예고] --선 끊김--> [회전] --선 찾음--> [일반]
+//   [예고] --커브 완료(오차가 벌어졌다 돌아옴) / 시간 초과--> [일반]
+//   [일반] --선 끊김--> [회전] (마지막으로 본 쪽으로)
+//   [예고]/[회전]에서 [일반]으로 돌아오면 속도를 천천히 회복 (RAMP_MS)
+//
+//  !! 아직 실주행 검증 전이에요. 2번 튜닝값은 전부 출발점일 뿐이에요.
+//
+//  [2026-12-20 추가] 출발 대기 + 보정 저장 (2-6, 7번)
+//   - 전원을 켜도 모터는 안 돌고 "대기" (BMS 사고 재발 방지)
+//   - 보정은 실제 트랙 위에서 미리 한 번: 시리얼 모니터에서 'c' -> EEPROM에 저장 (전원 꺼도 남음)
+//   - 출발: START_PAPER = 종이 위에 두었다가 종이를 빼면 / START_AUTO = 선 위에 가만히 두면 몇 초 뒤
+//   - 달리다가 선을 못 찾아 멈추면 다시 "대기" (들어서 내려놔도 저절로 안 달림)
+// =====================================================================
 
 #include <EEPROM.h>
 
+
+// ---------------------------------------------------------------------
+// 1. 핀 설정  (수업 예제 코드 기준, line_tracer.ino와 같음)
+// ---------------------------------------------------------------------
 const uint8_t NUM_SENSORS = 7;
-
+// 왼쪽 센서부터 오른쪽 순서 (예제: A0 = 맨 오른쪽, A6 = 맨 왼쪽)
 const uint8_t SENSOR_PINS[NUM_SENSORS] = {A6, A5, A4, A3, A2, A1, A0};
-
+// 검은 선 위에서 값이 커지면 true (예제: 검정 약 200, 하양 약 1000 -> false)
 const bool LINE_READS_HIGH = false;
 
+// 1-1. 센서 끄기 (12/20 추가): 고장 난 센서를 false로 두면 항상 "흰색"으로 보고 위치 계산에서 빠짐
+//      보정값 검사(차이 50 이상)에서도 빠져서, 그 센서 하나 때문에 저장값 전체가 버려지지 않음
+//      예) 맨 왼쪽이 값이 흘러내리면 {false, true, true, true, true, true, true}
+//      주의: 끄면 그쪽 끝의 마커/넓어짐을 덜 정확하게 봐요. 고칠 수 있으면 하드웨어로 고치는 게 먼저
+// 12/21: A5를 잠깐 껐다가, 다시 보정해서 차이 118이 나와 다시 켬 (7개 모두 사용)
 const bool SENSOR_ON[NUM_SENSORS] = {true, true, true, true, true, true, true};
 
+// 2026-12-18 실측: 보드의 5/8번 채널이 오른바퀴, 6/9번 채널이 왼바퀴에 연결돼 있음 (q/e 테스트)
+// 2026-12-21: 새 메인보드에서는 반대 -> 5/8 = 왼바퀴, 6/9 = 오른바퀴 (팀원 코드가 이 핀으로 주행 성공)
+// 2026-12-21 저녁: 모터 드라이버를 반대로 다시 끼워서 또 바뀜 -> 6/9 = 왼바퀴, 5/8 = 오른바퀴 (팀원 linetracer_final 기준)
+// 2026-12-21 05:21 실차 재확인(팀원 저장소 linetracer_final): 6/9로 바꿨더니 선이 왼쪽일 때 왼바퀴가 빨라짐
+//   -> 다시 5/8 = 왼바퀴, 6/9 = 오른바퀴. 업로드 뒤 motor_key_test q(왼) / e(오른)로 꼭 확인
+//   드라이버를 다시 원래대로 끼우면 L=5/8, R=6/9로 되돌리기
+// 2026-12-21 밤: 출발하자마자 제자리 회전 -> 7.8 kHz로 잘 달리는 팀원 코드(line_tracer_90_fast8)와 같게 L=6/9, R=5/8로 바꿈
 const uint8_t L_PWM = 6;
 const uint8_t L_DIR = 9;
 const uint8_t R_PWM = 5;
 const uint8_t R_DIR = 8;
-const bool L_INVERT = false;
+const bool L_INVERT = false;   // "앞으로"인데 뒤로 돌면 true
 const bool R_INVERT = false;
-const uint8_t DIR_FORWARD_LEVEL = LOW;
-
+const uint8_t DIR_FORWARD_LEVEL = LOW;   // 앞으로 = DIR LOW (예제와 같은 약속)
+// false: PWM 듀티 = 속도 (우리 회로 분석) / true: DIR=1이면 PWM이 거꾸로 (예제 방식)
+// 확인법: DIR=1, PWM=255에서 모터가 멈추면 true, 세게 돌면 false
 const bool DIR_INVERTS_PWM = false;
 
-const uint8_t LED_PIN = 13;
+const uint8_t LED_PIN = 13;   // 상태 표시. 안 쓰려면 255
 
-const uint8_t TRACK = 1;   // 1 = 트랙1, 2 = 트랙2, 0 = 트랙 규칙 끔
-const unsigned long CROSS_HOLD_MS = 150 * 8;
-
-int   BASE_SPEED = 230;
-float KP = 0.12;
-float KD = 2.0;
+// ---------------------------------------------------------------------
+// 2. 튜닝값
+// ---------------------------------------------------------------------
+// 2-1. 일반 주행
+int   BASE_SPEED = 90;        // 일반 모드 기본 속도 (0~255)  <- 이 파일의 기준
+float KP = 0.12;              // 시뮬레이터(속도 90): 0.05면 선을 자주 놓침, 0.08~0.12 완주, 0.12가 마커를 가장 잘 봄
+float KD = 1.2;               // 흔들리면 1.5~2로 올리기
 const int MAX_SPEED = 255;
+const bool KEEP_DIFF = true;   // true: 255 넘친 만큼 반대쪽 바퀴에서 빼서 회전 세기 유지 (false = 예전처럼 그냥 자름)
 
-const float SOFT_KP_RATIO = 1.0;
-const int   STRAIGHT_ERR  = 500;
-const int   STRAIGHT_FULL = 1000;
-const int   SOFT_ERR_IN   = 1000;
-const int   SOFT_ERR_OUT  = 2000;
-const bool KEEP_DIFF = true;
+// 2-2. 마커 / 급커브 예고 모드
+const bool USE_MARKERS = true;   // false: 마커 무시 (일반+회전만)
+int   SHARP_SPEED = 60;          // 예고 모드 속도 (일반보다 느리게)
+float SHARP_KP = 0.12;           // 예고 모드 KP
+float SHARP_KD = 0.8;            // 예고 모드 KD (크게 올리면 덜덜 떨림 주의)
+const unsigned long SHARP_TIMEOUT_MS = 300;  // 예고 유지 최대 시간 (400이면 지그재그에서 마커를 놓침 - 시뮬레이터)
+                                             // 대략 (마커~코너 6cm + 여유) / 예고 속도
+const unsigned long BRAKE_MS = 0;   // 마커 확인 직후 역방향 감속 시간 (0 = 안 씀)
+const int BRAKE_SPEED = 120;        //   우리 회로는 브레이크 모드가 없어서 필요할 수도
+const unsigned long RAMP_MS = 300;  // 급커브 뒤 SHARP_SPEED -> BASE_SPEED 회복 시간
 
-const bool USE_MARKERS = true;
-int   SHARP_SPEED = 60;
-float SHARP_KP = 0.12;
-float SHARP_KD = 0.8;
-const unsigned long SHARP_TIMEOUT_MS = 300;
-
-const unsigned long BRAKE_MS = 0;
-const int BRAKE_SPEED = 120;
-const unsigned long RAMP_MS = 300;
-
+// 2-3. 선을 잃었을 때 제자리 회전
 const int SPIN_SPEED = 130;
-const int SEARCH_OUTER = 160;
-const float SEARCH_K0 = 0.3, SEARCH_K1 = 0.0, SEARCH_K2 = -0.5;
-const unsigned long SEARCH_T1 = 50 * 8, SEARCH_T2 = 150 * 8;
-const int SEARCH_SKIP_ERR = 2000;
-const unsigned long LOST_HOLD_MS = 5 * 8;
-const uint8_t CROSS_MIN_WIDTH = 5;
-const unsigned long SPIN_STOP_MS = 12000;
+const unsigned long SPIN_STOP_MS = 1500;  // 이만큼 못 찾으면 정지
+const unsigned long LOST_HOLD_MS = 40;    // 12/21 06:4x: 선이 이만큼 짧게 안 보이면 회전하지 않고 마지막 위치 쪽으로 계속 PD
+                                          //   (2 ms 한 번만 놓쳐도 바로 제자리 회전하던 문제. 길게 하면 코너에서 늦게 돎)
+const int SIDE_TRUST_ERR = 1500;  // 예고 중 선을 잃었을 때, 마지막 위치가 이만큼
+                                  // 한쪽으로 치우쳐 있었으면 마커보다 그쪽을 믿음
 
-const bool ARC_AFTER_MARKER = true;
-const int  ARC_OUTER = 120;
-const int  ARC_INNER = 20;
+// 2-4. 센서 판단 기준 (실제 트랙에서 DEBUG_PRINT로 보고 조정)
+const int DARK_TH = 500;            // 보정값(0~1000)이 이보다 크면 "검정"
+const int FAINT_TH = 250;           // 12/21 06:4x: 검정(500)인 센서가 하나도 없어도 이보다 진한 센서가 있으면 "선 있음"
+                                    //   (선이 두 센서 사이에 걸치면 둘 다 500 아래로 나와 "선 없음" -> 회전하던 문제)
+const uint8_t LINE_MAX_WIDTH = 2;   // 보통 선 하나가 덮는 센서 수
+                                    // 이보다 넓으면 "옆으로 넓어짐"(마커/코너/출발선)
+const uint8_t MARKER_MIN_LOOPS = 3; // 넓어짐이 이만큼 연속돼야 마커로 인정 (잡음 거르기)
+const uint8_t MARKER_CONFIRM_LOOPS = 5; // 마커 후보 뒤 선이 이만큼 더 이어져야 진짜 마커
+                                    // (그 사이 선이 사라지면 그쪽으로 꺾이는 코너였던 것.
+                                    //  V자 코너 꼭짓점을 마커로 착각해 역주행하던 문제 - 시뮬레이터에서 발견)
+const unsigned long CROSS_IGNORE_MS = 150; // 가로선(출발선/교차로) 뒤 이 시간 동안 마커 판정 안 함 (250이면 트랙2 교차로 뒤 마커를 놓침)
+                                    // (가로선에 비스듬히 들어가고 나올 때 한쪽만 넓어 보여서
+                                    //  마커로 착각하는 문제 - 시뮬레이터에서 발견)
+const int TURN_START_ERR = 1500;    // 예고 방향으로 오차가 이만큼 벌어지면 "커브 시작"
+const int TURN_END_ERR = 500;       // 커브 시작 뒤 오차가 이 안으로 들어와서
+const uint8_t TURN_END_LOOPS = 5;   //   이만큼 연속 유지되면 "커브 완료"
 
-const unsigned long ARC_STOP_MS = 8000;
-const int SIDE_TRUST_ERR = 1500;
-
-const int DARK_TH = 500;
-const uint8_t LINE_MAX_WIDTH = 2;
-
-const uint8_t MARKER_MIN_LOOPS = 3;
-const uint8_t MARKER_CONFIRM_LOOPS = 5;
-
-const unsigned long CROSS_IGNORE_MS = 150;
-
-const int TURN_START_ERR = 1500;
-const int TURN_END_ERR = 500;
-const uint8_t TURN_END_LOOPS = 5;
-
-const unsigned long LOOP_US = 2000;
-const uint8_t TIME_SCALE = 8;
-const unsigned int  DEAD_TIME_US = 100;
-const unsigned long START_RAMP_MS = 1000;
-
-const int MAX_REVERSE = 100;
-
-const int MAX_STEP = 15;
-
-const bool CALIBRATE_BY_HAND = true;
-
+// 2-5. 기타
+const unsigned long LOOP_US = 2000;       // 제어 주기 2 ms
+const unsigned int  DEAD_TIME_US = 100;   // 방향 바꿀 때 PWM 0 유지 시간
+const unsigned long START_RAMP_MS = 1000; // 출발 안전장치: 출발 후 이 시간 동안 모터 출력을 0% -> 100%로 천천히 올림 (0 = 안 씀)
+                                          // 조향 비율은 그대로 두고 전체 세기만 줄여서, 출발할 때도 선은 따라가요
+const int MAX_REVERSE = 100;          // 12/21 저녁: 역회전 최대 100 (255 = 제한 없음). 리셋되면 80으로
+                                      //   아두이노가 리셋됐음 (팀원 코드는 -75까지만 씀). 커브를 못 돌면 100까지 올려 보기
+const int MAX_STEP = 255;             // 12/21 실차: 제한 풀음 (150에서 반응이 늦어 흔들리고 90보다 느렸음). 255 = 제한 없음
+                                      //   앞 <-> 뒤로 바뀔 때 0을 거쳐 부드럽게. 멈춤(0)은 바로 적용
+const bool CALIBRATE_BY_HAND = true;      // 'c' 보정 때 true: 3초 동안 손으로 선 위를 좌우로 밀기 / false: 제자리에서 좌우로 돎
+                                          // (12/20: 노트북 선이 꽂힌 채로 모터가 도는 게 위험해서 손 보정. sensor_tune으로 해도 됨)
 const int  CAL_SPEED = 90;
-const bool MOTORS_ON   = true;
-const bool DEBUG_PRINT = false;
+const bool MOTORS_ON   = true;   // false: 모터 안 돌림 (손으로 밀며 마커 감지 테스트)
+const bool DEBUG_PRINT = false;  // true: 상태 변화/센서값 시리얼 출력
 
+// 2-6. 출발 방식  (2026-12-20 조교님 확인: 출발선을 지날 때부터 시간을 잼,
+//      움직이기 전에는 종이로 센서를 가려도 됨, 보정은 미리 해 둬야 함)
 enum StartMode : uint8_t { START_PAPER, START_AUTO };
-const StartMode START_MODE = START_AUTO;
+const StartMode START_MODE = START_AUTO;    // 12/21: 자동 출발로 바꿈 (선 뽑을 때 리셋돼도 다시 출발하게)   // START_PAPER: 종이를 빼면 출발 / START_AUTO: 선 위에 두면 몇 초 뒤 출발
 enum PaperColor : uint8_t { PAPER_WHITE, PAPER_BLACK };
-const PaperColor PAPER_COLOR = PAPER_WHITE;
+const PaperColor PAPER_COLOR = PAPER_WHITE; // 로봇을 들었을 때 센서가 "검정"으로 읽히면 흰 종이(기본),
+                                            // "흰색"으로 읽히면 검은 종이로 바꾸기 ('s' 키로 확인)
+const unsigned long PAPER_ARM_MS   = 500;   // 종이가 이만큼 깔려 있어야 "준비 완료"
+const unsigned long PAPER_LINE_MS  = 20;    // 종이를 뺀 뒤 선이 이만큼 보이면 출발 (잡음 거르기)
+const unsigned long AUTO_DELAY_MS  = 1500;  // 자동 출발: 선이 계속 보인 지 이만큼 지나면 출발
+const unsigned long OTHER_RESET_MS = 300;   // 이보다 오래 다른 게 보이면 (들어올림 등) 처음부터 다시
+const int     START_DARK_TH  = 500;         // 대기 중 "검정" 기준 (보정값 0~1000)
+const uint8_t START_LINE_MAX = 3;           // 붙어 있는 검정 센서가 1~3개면 "선"
+const uint16_t DEFAULT_CAL_MIN = 200;       // 저장된 보정값이 없을 때 쓸 값 (검정 약 200)
+const uint16_t DEFAULT_CAL_MAX = 1000;      //                              (흰색 약 1000)
+enum Look : uint8_t { SEE_WHITE, SEE_LINE, SEE_DARK, SEE_OTHER };   // 대기 중 센서가 본 것
 
-const unsigned long PAPER_ARM_MS   = 500;
-const unsigned long PAPER_LINE_MS  = 20;
-const unsigned long AUTO_DELAY_MS  = 1500;
-const unsigned long OTHER_RESET_MS = 300;
-const int     START_DARK_TH  = 500;
-const uint8_t START_LINE_MAX = 3;
-const uint16_t DEFAULT_CAL_MIN = 200;
-const uint16_t DEFAULT_CAL_MAX = 1000;
-enum Look : uint8_t { SEE_WHITE, SEE_LINE, SEE_DARK, SEE_OTHER };
-
+// 2-7. 코드에 넣는 보정값 (12/21 추가)
+//   sensor_tune에서 c(보정) 하면 아래 4줄과 같은 모양의 코드가 출력돼요 (k로 다시 출력).
+//   그걸 복사해서 아래 4줄에 덮어쓰고 업로드하면, 켤 때마다 이 값을 써요 (EEPROM보다 우선).
+//   CODE_CAL_READY = false 이면 예전처럼 EEPROM에 저장된 값 -> 없으면 200/1000 기본값.
+//   순서: A6, A5, A4, A3, A2, A1, A0 (= SENSOR_PINS 순서, 로봇 왼쪽 -> 오른쪽)
+// 12/21 3차: 팀원 주행 성공 코드의 기준값을 우리 형식으로 바꿈 (흰색 = WHITE_SCALE, 검정 = 흰색 x (1 - 2 x DROP_THRES)
+//   -> 검정/흰색 가운데(= 우리 검정 기준 500)가 팀원 코드의 검정 판단 기준과 같아짐)
+//   바로 전(2차, sensor_tune 실측): MIN {60, 181, 208, 236, 211, 204, 131} / MAX {318, 299, 323, 324, 323, 320, 320}
 const bool CODE_CAL_READY = true;
-const uint16_t CODE_CAL_MIN[NUM_SENSORS] = {32, 205, 222, 269, 242, 241, 183};
-const uint16_t CODE_CAL_MAX[NUM_SENSORS] = {105, 302, 317, 320, 318, 317, 305};
+const uint16_t CODE_CAL_MIN[NUM_SENSORS] = {32, 205, 222, 269, 242, 241, 183};   // 검정 (A6..A0)
+const uint16_t CODE_CAL_MAX[NUM_SENSORS] = {105, 302, 317, 320, 318, 317, 305};   // 흰색 (A6..A0)
 
+// 2-8. 출발 직전 흰색 비율 보정 (12/21 추가)
+//   출발할 때 로봇은 선 가운데에 가만히 있어요. 그때 "흰 바닥을 보고 있는 센서들"의 지금 값을
+//   고정 보정값(흰색)과 비교해서 비율을 구하고, 그 비율만큼 모든 센서의 보정값을 이번 주행에만 맞춰요.
+//   (배터리 전압, 조명, 종이 차이로 센서 값이 전체적으로 오르내린 걸 따라가려고)
+//   고정값(2-7 / EEPROM)은 안 바뀌어요. 매 출발마다 고정값에서 다시 계산해요.
 const bool  START_SCALE_ON  = true;
-const float START_SCALE_MIN = 0.70;
+const float START_SCALE_MIN = 0.70;   // 비율이 이 범위를 벗어나면 이상한 상황(들림 등)이라 보고 이 끝값으로 자름
 const float START_SCALE_MAX = 1.30;
-const int   START_WHITE_MAX = 300;
+const int   START_WHITE_MAX = 300;    // 고정값 기준 검정도가 이보다 낮은(=확실히 흰) 센서만 비율 계산에 씀 (0~1000)
 
+// ---------------------------------------------------------------------
+// 3. 내부 변수
+// ---------------------------------------------------------------------
 enum Mode : uint8_t { M_NORMAL, M_ARMED, M_SPIN };
 
+// 센서 한 번 읽은 결과
 struct Seen {
-  bool   found;
-  int    pos;
-  int8_t ext;
+  bool   found;   // 검정이 하나라도 보임
+  int    pos;     // 선 위치 0(맨 왼쪽)~6000(맨 오른쪽), 가운데 3000
+  int8_t ext;     // 옆으로 넓어짐: -1 왼쪽, +1 오른쪽, 0 없음, 2 양쪽(출발선)
 };
 
-const int CENTER = (NUM_SENSORS - 1) * 1000 / 2;
+const int CENTER = (NUM_SENSORS - 1) * 1000 / 2;   // 3000
 
 uint16_t calMin[NUM_SENSORS], calMax[NUM_SENSORS];
-int  sensorVal[NUM_SENSORS];
+int  sensorVal[NUM_SENSORS];     // 0(바닥) ~ 1000(선 위)
 int  lastPos = CENTER;
 int  lastError = 0;
-
-const uint8_t D_SPAN_LOOPS = 16;
-int  errHist[D_SPAN_LOOPS];
-uint8_t errIdx = 0;
-void resetD(int e) {
-  for (uint8_t i = 0; i < D_SPAN_LOOPS; i++) errHist[i] = e;
-  lastError = e;
-}
 int8_t lDirState = -1, rDirState = -1;
-int  lastLeft = 0, lastRight = 0;
+int  lastLeft = 0, lastRight = 0;   // 디버그용
 
 Mode mode = M_NORMAL;
-int8_t turnDir = 0;
-int8_t spinDir = 1;
-bool spinArc = false;
+int8_t turnDir = 0;          // 예고된 방향: -1 좌회전, +1 우회전
+int8_t spinDir = 1;          // 회전 방향: -1 왼쪽, +1 오른쪽
 unsigned long armTime = 0, spinStart = 0, rampStart = 0;
 bool rampActive = false;
-unsigned long runStart = 0;
-bool startRampOn = false;
-bool turnStarted = false;
+unsigned long runStart = 0;      // 출발한 시각 (가속 출발용)
+bool startRampOn = false;        // true = 출발 가속 중
+bool turnStarted = false;    // 예고 중 커브가 시작됐나
 uint8_t endLoops = 0;
 
-int8_t  evSide = 0;
-uint8_t evLoops = 0;
-int     evStartPos = CENTER;
-bool    evIsCorner = false;
-int     goodPos = CENTER;
-unsigned long crossUntil = 0;
-unsigned long crossHoldUntil = 0;
-int8_t  pendSide = 0;
-uint8_t pendLoops = 0;
+// 넓어짐 이벤트 추적
+int8_t  evSide = 0;          // 지금 넓어져 있는 쪽 (0 = 아님)
+uint8_t evLoops = 0;         // 몇 번 연속 넓어져 있었나
+int     evStartPos = CENTER; // 넓어지기 시작할 때 선 위치
+bool    evIsCorner = false;  // 예고 중 도는 쪽으로 넓어짐 = 마커가 아니라 코너 자체
+int     goodPos = CENTER;    // 마지막으로 "보통 선"(넓어짐 없음)일 때의 위치
+unsigned long crossUntil = 0; // 이 시각까지는 가로선 근처로 봄
+int8_t  pendSide = 0;        // 확인 중인 마커 후보 쪽 (0 = 없음)
+uint8_t pendLoops = 0;       // 후보 뒤 선이 이어진 횟수
 
+// ---------------------------------------------------------------------
+// 0. PWM 주파수 (12/21 추가): 5·6번 핀(Timer0)을 약 7.8 kHz로
+//    16 MHz / 8 / 256 = 7812.5 Hz (기본 분주비 64 = 약 980 Hz)
+//    Timer0은 millis()/micros()/delay()도 써서 8배 빨라짐 -> 아래 매크로로 이 파일의 시간 전체를 보정
+//    (delayMicroseconds는 Timer0을 안 써서 그대로)
+// ---------------------------------------------------------------------
+const bool PWM_7K8 = true;                         // false: 기본 약 980 Hz
+const unsigned long T0_SCALE = PWM_7K8 ? 8 : 1;
+// 12/21 06:4x 시간 최적화: 그냥 나누면(millis()/8) 원래 값이 한 바퀴 돌 때 숫자가 갑자기 작아져요.
+//  micros()는 실제 약 9분마다 그래서 그 순간 제어 주기가 한 번 어긋남 -> 지난 값과의 차이만 쌓아서 해결.
+//  나머지(8로 안 나눠지는 부분)도 버리지 않고 다음에 더해서 시간이 조금씩 밀리지 않게 함. 나눗셈 대신 비트 이동.
+const uint8_t T0_SHIFT = PWM_7K8 ? 3 : 0;   // 8 = 2^3
+unsigned long msNow() {
+  static unsigned long lastRaw = 0, acc = 0, rem = 0;
+  unsigned long raw = millis();
+  rem += raw - lastRaw; lastRaw = raw;
+  acc += rem >> T0_SHIFT; rem &= (1UL << T0_SHIFT) - 1;
+  return acc;
+}
+unsigned long usNow() {
+  static unsigned long lastRaw = 0, acc = 0, rem = 0;
+  unsigned long raw = micros();
+  rem += raw - lastRaw; lastRaw = raw;
+  acc += rem >> T0_SHIFT; rem &= (1UL << T0_SHIFT) - 1;
+  return acc;
+}
+
+// 12/21 06:4x 드라이버 켜짐 지연 보정: PWM 한 주기마다 드라이버가 늦게 켜지는 시간(약 15 us)만큼 듀티가 깎여요.
+//  980 Hz(주기 1020 us)에서는 약 4, 7.8 kHz(주기 128 us)에서는 약 30이 깎임 (sim 수정기록 참고).
+//  그래서 0이 아닌 명령에만 그만큼 더해서, 속도·KP 같은 튜닝값이 980 Hz 때와 같은 뜻이 되게 함.
+//  실차로 맞추는 법: 바퀴가 겨우 돌기 시작하는 PWM을 980 Hz와 7.8 kHz에서 재고, 그 차이를 DUTY_COMP에 넣기
+const unsigned int DRIVER_DELAY_US = 15;
+const int DUTY_COMP = PWM_7K8 ? (int)(((unsigned long)DRIVER_DELAY_US * 78125UL * 255UL + 5000000UL) / 10000000UL) : 0;   // 약 30
+void waitMs(unsigned long ms) { delay(ms * T0_SCALE); }
+#define millis() msNow()
+#define micros() usNow()
+#define delay(x) waitMs(x)
+// (12/21: 이 블록은 원래 파일 맨 위에 있었는데, 아두이노 IDE가 함수 목록(프로토타입)을
+//  첫 함수 앞에 끼워 넣으면서 Seen / Look 자료형보다 앞서게 돼 컴파일 오류 -> 자료형 정의 뒤로 옮김)
+
+// ---------------------------------------------------------------------
+// 4. 모터
+// ---------------------------------------------------------------------
+// speed: -255(뒤) ~ +255(앞)
 void driveOne(uint8_t pwmPin, uint8_t dirPin, int speed, bool invert, int8_t &dirState) {
   if (!MOTORS_ON) speed = 0;
   if (invert) speed = -speed;
   speed = constrain(speed, -MAX_SPEED, MAX_SPEED);
 
-  int8_t dir = (speed >= 0) ? 1 : 0;
+  int8_t dir = (speed >= 0) ? 1 : 0;   // 정지는 "앞 방향 + PWM 0"
   if (dir != dirState) {
     analogWrite(pwmPin, 0);
     delayMicroseconds(DEAD_TIME_US);
@@ -175,13 +277,15 @@ void driveOne(uint8_t pwmPin, uint8_t dirPin, int speed, bool invert, int8_t &di
     dirState = dir;
   }
   int duty = abs(speed);
+  if (duty > 0) duty = min(255, duty + DUTY_COMP);   // 7.8 kHz 켜짐 지연만큼 보정 (정지 0은 그대로)
   bool dirHigh = dir ? (DIR_FORWARD_LEVEL == HIGH) : (DIR_FORWARD_LEVEL == LOW);
   if (DIR_INVERTS_PWM && dirHigh) duty = 255 - duty;
   analogWrite(pwmPin, duty);
 }
 
-int prevCmdL = 0, prevCmdR = 0;
+int prevCmdL = 0, prevCmdR = 0;   // 바로 전에 보낸 바퀴 명령 (변화량 제한용)
 
+// 역회전 제한 + 변화량 제한. 멈춤(0)은 바로
 int limitCmd(int target, int &prev) {
   if (target < -MAX_REVERSE) target = -MAX_REVERSE;
   if (target == 0) { prev = 0; return 0; }
@@ -195,7 +299,7 @@ int limitCmd(int target, int &prev) {
 void setMotors(int left, int right) {
   left  = limitCmd(left,  prevCmdL);
   right = limitCmd(right, prevCmdR);
-
+  // 출발 가속: 출발 뒤 START_RAMP_MS 동안 양쪽 출력을 같은 비율(0 -> 1)로 줄여서 보냄
   if (startRampOn) {
     unsigned long t = millis() - runStart;
     if (t >= START_RAMP_MS) startRampOn = false;
@@ -209,6 +313,9 @@ void setMotors(int left, int right) {
   driveOne(R_PWM, R_DIR, right, R_INVERT, rDirState);
 }
 
+// PD 결과를 모터로 보낼 때 쓴다. 한쪽이 MAX_SPEED(255)를 넘으면 그냥 자르면 회전이 약해지므로
+// 넘친 만큼 반대쪽 바퀴에서 빼서 "양쪽 바퀴 차이"(= 회전 세기)를 그대로 지킨다.
+// 예) 기본 230, 보정 150 -> 원래 380/80 -> 자르면 255/80 (차이 175) -> 유지하면 255/-45 (차이 300)
 void setMotorsPD(int left, int right) {
   if (KEEP_DIFF) {
     if (left > MAX_SPEED)        { right -= left - MAX_SPEED;   left = MAX_SPEED; }
@@ -219,28 +326,20 @@ void setMotorsPD(int left, int right) {
   setMotors(left, right);
 }
 
+// PD로 한 번 조향. 오른쪽으로 꺾으려면 왼쪽 바퀴를 빠르게
 void drivePD(int pos, int base, float kp, float kd) {
   int error = pos - CENTER;
-  int oldError = errHist[errIdx];
-  errHist[errIdx] = error;
-  errIdx = (errIdx + 1) % D_SPAN_LOOPS;
-
-  int ae = abs(error);
-  float kpUse = kp;
-  if (ae <= SOFT_ERR_IN) kpUse = kp * SOFT_KP_RATIO;
-  else if (ae < SOFT_ERR_OUT)
-    kpUse = kp * (SOFT_KP_RATIO + (1.0 - SOFT_KP_RATIO) * (float)(ae - SOFT_ERR_IN) / (float)(SOFT_ERR_OUT - SOFT_ERR_IN));
-  float pGain = 1.0;
-  if (ae <= STRAIGHT_ERR) pGain = 0.0;
-  else if (ae < STRAIGHT_FULL) pGain = (float)(ae - STRAIGHT_ERR) / (float)(STRAIGHT_FULL - STRAIGHT_ERR);
-  float correction = pGain * kpUse * error + kd * (error - oldError);
+  float correction = kp * error + kd * (error - lastError);
   lastError = error;
   setMotorsPD(base + (int)correction, base - (int)correction);
 }
 
+// ---------------------------------------------------------------------
+// 5. 센서
+// ---------------------------------------------------------------------
 void readSensors() {
   for (uint8_t i = 0; i < NUM_SENSORS; i++) {
-    if (!SENSOR_ON[i]) { sensorVal[i] = 0; continue; }
+    if (!SENSOR_ON[i]) { sensorVal[i] = 0; continue; }   // 꺼 둔 센서 = 항상 흰색
     int raw = analogRead(SENSOR_PINS[i]);
     int range = (int)calMax[i] - (int)calMin[i];
     long v = 0;
@@ -249,12 +348,15 @@ void readSensors() {
     if (!LINE_READS_HIGH) v = 1000 - v;
     sensorVal[i] = (int)v;
   }
-
+  // 12/21: 꺼 둔 센서가 가운데 쪽이면 양옆 평균으로 채움.
+  //  0(흰색)으로 두면 선이 그 자리를 지날 때 검정 묶음이 둘로 끊겨서
+  //  "선이 아님"(출발 안 함) 또는 엉뚱한 넓어짐(가짜 마커)으로 보일 수 있어요.
   for (uint8_t i = 1; i + 1 < NUM_SENSORS; i++)
     if (!SENSOR_ON[i] && SENSOR_ON[i - 1] && SENSOR_ON[i + 1])
       sensorVal[i] = (sensorVal[i - 1] + sensorVal[i + 1]) / 2;
 }
 
+// from~to 센서만으로 가중평균 위치
 int weightedPos(int8_t from, int8_t to) {
   if (from < 0) from = 0;
   if (to > (int8_t)NUM_SENSORS - 1) to = NUM_SENSORS - 1;
@@ -267,12 +369,33 @@ int weightedPos(int8_t from, int8_t to) {
   return (int)(weighted / sum);
 }
 
+// 3점 보간 위치 (12/21): from~to 안에서 가장 진한 센서 m과 양옆 두 값으로 포물선 꼭짓점을 구함
+//  pos = 1000 m - 500 (L - R) / (2C - L - R), 보정은 +-500 안으로 (왼쪽 L이 진하면 왼쪽으로)
+//  가장 진한 센서가 양 끝이거나 세 값이 같으면(포화) 예전 가중평균
+int peakPos(int8_t from, int8_t to) {
+  if (from < 0) from = 0;
+  if (to > (int8_t)NUM_SENSORS - 1) to = NUM_SENSORS - 1;
+  int8_t m = from;
+  for (int8_t i = from + 1; i <= to; i++) if (sensorVal[i] > sensorVal[m]) m = i;
+  if (m == 0 || m == (int8_t)NUM_SENSORS - 1) return weightedPos(from, to);
+  long L = sensorVal[m - 1], C = sensorVal[m], R = sensorVal[m + 1];
+  long den = 2 * C - L - R;
+  if (den <= 0) return weightedPos(from, to);
+  long off = 500 * (L - R) / den;
+  off = constrain(off, -500L, 500L);
+  return (int)(m * 1000L - off);
+}
+
+// 센서를 읽고, 진짜 선 위치와 "옆으로 넓어짐"을 판단
+//  - 연속된 검정 센서 묶음 중 지난 위치에 가장 가까운 묶음 = 따라가는 선
+//  - 묶음이 보통 선보다 넓으면, 넓어진 쪽을 빼고 반대쪽 끝만으로 위치 계산
+//    (마커 가지에 끌려가지 않게)
 Seen analyze() {
   Seen s;
   s.found = false; s.pos = lastPos; s.ext = 0;
   readSensors();
 
-  int8_t ref = (lastPos + 500) / 1000;
+  int8_t ref = (lastPos + 500) / 1000;   // 지난 위치에 해당하는 센서 번호
   int8_t bestA = -1, bestB = -1, bestDist = 127;
   int8_t i = 0;
   while (i < (int8_t)NUM_SENSORS) {
@@ -286,52 +409,61 @@ Seen analyze() {
       i++;
     }
   }
-  if (bestA < 0) return s;
+  if (bestA < 0) {
+    // 12/21: 선이 두 센서 사이에 걸쳐 둘 다 흐리게 보이는 경우 -> 가장 진한 센서 주변으로 위치 계산
+    int8_t m = 0;
+    for (int8_t j = 1; j < (int8_t)NUM_SENSORS; j++) if (sensorVal[j] > sensorVal[m]) m = j;
+    if (sensorVal[m] > FAINT_TH) {
+      s.found = true;
+      s.pos = peakPos(m - 1, m + 1);
+      lastPos = s.pos;
+    }
+    return s;   // 정말 선 없음이면 lastPos는 그대로 유지
+  }
 
   s.found = true;
   int8_t width = bestB - bestA + 1;
-  if (TRACK == 1 && width >= (int8_t)CROSS_MIN_WIDTH) {
-    s.ext = 2;
-    s.pos = lastPos;
-  } else if (width <= (int8_t)LINE_MAX_WIDTH) {
-    s.pos = weightedPos(bestA - 1, bestB + 1);
+  if (width <= (int8_t)LINE_MAX_WIDTH) {
+    s.pos = peakPos(bestA - 1, bestB + 1);
   } else {
-    int8_t leftExtra  = ref - bestA;
+    int8_t leftExtra  = ref - bestA;   // 지난 위치보다 왼쪽으로 몇 칸 더 검정인가
     int8_t rightExtra = bestB - ref;
     if ((bestA == 0 && bestB == (int8_t)NUM_SENSORS - 1) ||
         (leftExtra >= (int8_t)LINE_MAX_WIDTH && rightExtra >= (int8_t)LINE_MAX_WIDTH)) {
-      if (TRACK == 2) {
-        s.pos = weightedPos(bestA - 1, bestB + 1);
-      } else {
-        s.ext = 2;
-        s.pos = lastPos;
-      }
+      s.ext = 2;                 // 양쪽 다 넓음 = 가로선(출발선): 위치 유지 -> 직진
+      s.pos = lastPos;
     } else if (rightExtra > leftExtra) {
-      s.ext = 1;
+      s.ext = 1;                 // 오른쪽으로 넓어짐 -> 선은 묶음의 왼쪽 끝
       s.pos = weightedPos(bestA - 1, bestA + LINE_MAX_WIDTH - 1);
     } else if (leftExtra > rightExtra) {
-      s.ext = -1;
+      s.ext = -1;                // 왼쪽으로 넓어짐 -> 선은 묶음의 오른쪽 끝
       s.pos = weightedPos(bestB - LINE_MAX_WIDTH + 1, bestB + 1);
     } else {
-      s.pos = weightedPos(bestA - 1, bestB + 1);
+      s.pos = weightedPos(bestA - 1, bestB + 1);   // 양쪽 똑같이 넓음 = 비스듬한 선
     }
   }
-
+  // 가로선에 들어가고 나오는 동안은 비스듬히 걸쳐서 이상한 위치가 나와요.
+  // 그동안은 가로선 전에 본 "보통 선" 위치를 유지 (잘못된 위치를 붙잡지 않게)
   unsigned long ms = millis();
-  if (s.ext == 2) { crossUntil = ms + CROSS_IGNORE_MS; crossHoldUntil = ms + CROSS_HOLD_MS; }
-
+  if (s.ext == 2) crossUntil = ms + CROSS_IGNORE_MS;
+  // "깨끗한" 읽기(선 묶음 말고 다른 검정 센서가 없음)일 때만 기억.
+  // 교차로에 천천히 들어가면 센서들이 서서히 어두워지면서 한순간 엉뚱한 위치가 나오는데,
+  // 그걸 기억했다가 교차로 내내 붙잡으면 옆길로 꺾여 버려요.
   uint8_t darkCount = 0;
   for (uint8_t j = 0; j < NUM_SENSORS; j++) if (sensorVal[j] > DARK_TH) darkCount++;
   if (s.ext == 0) { if (darkCount == width) goodPos = s.pos; }
-
+  // 넓어졌는데 위치가 직전보다 1000 넘게 튀면: 마커가 아니라 가로선/교차로를 비스듬히 걸친 것 -> 직전 위치 유지
   else if (s.ext == 2 || (long)(crossUntil - ms) > 0 || abs(s.pos - goodPos) > 1000) s.pos = goodPos;
   lastPos = s.pos;
   return s;
 }
 
+// ---------------------------------------------------------------------
+// 6. 상태 바꾸기
+// ---------------------------------------------------------------------
 void logEvent(const __FlashStringHelper *msg, int8_t dir) {
   if (!DEBUG_PRINT) return;
-  Serial.print(millis() / TIME_SCALE); Serial.print(F(" ms  "));
+  Serial.print(millis()); Serial.print(F(" ms  "));
   Serial.print(msg);
   if (dir > 0) Serial.println(F(" (오른쪽)"));
   else if (dir < 0) Serial.println(F(" (왼쪽)"));
@@ -352,31 +484,12 @@ void arm(int8_t dir, unsigned long ms) {
   updateLed();
 }
 
-void startSpin(int8_t dir, unsigned long ms, bool arc) {
+void startSpin(int8_t dir, unsigned long ms) {
   mode = M_SPIN;
   spinDir = dir;
-  spinArc = arc;
   spinStart = ms;
-  if (!arc && abs(lastPos - CENTER) > SEARCH_SKIP_ERR) spinStart = ms - SEARCH_T1;
-  if (arc) logEvent(F("[회전] 마커 뒤 선 잃음, 곡선으로 돎"), dir);
-  else     logEvent(F("[회전] 선 잃음, 제자리 회전"), dir);
+  logEvent(F("[회전] 선 잃음, 회전"), dir);
   updateLed();
-}
-
-void spinMotors() {
-  if (spinArc) {
-    if (spinDir > 0) setMotors(ARC_OUTER, ARC_INNER);
-    else             setMotors(ARC_INNER, ARC_OUTER);
-  } else {
-    unsigned long t = millis() - spinStart;
-    float k;
-    if (t < SEARCH_T1)      k = SEARCH_K0 + (SEARCH_K1 - SEARCH_K0) * (float)t / (float)SEARCH_T1;
-    else if (t < SEARCH_T2) k = SEARCH_K1 + (SEARCH_K2 - SEARCH_K1) * (float)(t - SEARCH_T1) / (float)(SEARCH_T2 - SEARCH_T1);
-    else                    k = SEARCH_K2;
-    int inner = (int)(SEARCH_OUTER * k);
-    if (spinDir > 0) setMotors(SEARCH_OUTER, inner);
-    else             setMotors(inner, SEARCH_OUTER);
-  }
 }
 
 void backToNormal(unsigned long ms, const __FlashStringHelper *why) {
@@ -387,6 +500,7 @@ void backToNormal(unsigned long ms, const __FlashStringHelper *why) {
   updateLed();
 }
 
+// 급커브 뒤에는 SHARP_SPEED에서 BASE_SPEED로 천천히 회복
 int currentBaseSpeed(unsigned long ms) {
   if (!rampActive) return BASE_SPEED;
   unsigned long t = ms - rampStart;
@@ -394,6 +508,9 @@ int currentBaseSpeed(unsigned long ms) {
   return SHARP_SPEED + (int)((long)(BASE_SPEED - SHARP_SPEED) * (long)t / (long)RAMP_MS);
 }
 
+// ---------------------------------------------------------------------
+// 7. 보정 / 시작
+// ---------------------------------------------------------------------
 void calibrate() {
   for (uint8_t i = 0; i < NUM_SENSORS; i++) { calMin[i] = 1023; calMax[i] = 0; }
 
@@ -401,7 +518,7 @@ void calibrate() {
   const unsigned long dur = 3000;
   while (millis() - t0 < dur) {
     if (!CALIBRATE_BY_HAND) {
-
+      // 오른쪽 -> 왼쪽 -> 왼쪽 -> 오른쪽 (0.75초 한 사이클, 제자리로 돌아옴)
       unsigned long t = millis() - t0;
       uint8_t phase = (t / 188) % 4;
       int sp = (phase == 0 || phase == 3) ? CAL_SPEED : -CAL_SPEED;
@@ -424,7 +541,8 @@ void calibrate() {
   }
 }
 
-const uint16_t CAL_MAGIC = 0xCA1B;
+// ---- 보정값 저장 (EEPROM: 전원을 꺼도 남는 작은 저장 공간) ----
+const uint16_t CAL_MAGIC = 0xCA1B;   // "저장된 보정값이 맞다"는 표시
 struct CalData { uint16_t magic; uint8_t n; uint16_t mn[NUM_SENSORS]; uint16_t mx[NUM_SENSORS]; };
 
 void printCal() {
@@ -453,6 +571,7 @@ bool loadCal() {
   return true;
 }
 
+// 2-7의 코드 보정값을 씀. 값이 이상하면(차이 50 미만인 켜진 센서) false
 bool useCodeCal() {
   if (!CODE_CAL_READY) return false;
   for (uint8_t i = 0; i < NUM_SENSORS; i++)
@@ -465,15 +584,16 @@ void useDefaultCal() {
   for (uint8_t i = 0; i < NUM_SENSORS; i++) { calMin[i] = DEFAULT_CAL_MIN; calMax[i] = DEFAULT_CAL_MAX; }
 }
 
-uint16_t baseMin[NUM_SENSORS], baseMax[NUM_SENSORS];
+// ---- 출발 직전 흰색 비율 보정 (2-8) ----
+uint16_t baseMin[NUM_SENSORS], baseMax[NUM_SENSORS];   // 고정 보정값 (이 값은 안 바뀜)
 float startScale = 1.0;
 
-void saveBase() {
+void saveBase() {   // 지금 보정값을 "고정값"으로 기억
   for (uint8_t i = 0; i < NUM_SENSORS; i++) { baseMin[i] = calMin[i]; baseMax[i] = calMax[i]; }
 }
 
 void applyStartScale() {
-  for (uint8_t i = 0; i < NUM_SENSORS; i++) { calMin[i] = baseMin[i]; calMax[i] = baseMax[i]; }
+  for (uint8_t i = 0; i < NUM_SENSORS; i++) { calMin[i] = baseMin[i]; calMax[i] = baseMax[i]; }   // 고정값에서 시작
   startScale = 1.0;
   if (!START_SCALE_ON) return;
 
@@ -490,16 +610,16 @@ void applyStartScale() {
     int avg = sum[i] / 8;
     int range = (int)baseMax[i] - (int)baseMin[i];
     if (range <= 0 || baseMax[i] == 0) continue;
-    long v = (long)(avg - (int)baseMin[i]) * 1000 / range;
+    long v = (long)(avg - (int)baseMin[i]) * 1000 / range;   // 0 = 검정 쪽, 1000 = 흰색 쪽
     v = constrain(v, 0, 1000);
     long darkness = LINE_READS_HIGH ? v : 1000 - v;
-    if (darkness < START_WHITE_MAX) r[n++] = (float)avg / (float)baseMax[i];
+    if (darkness < START_WHITE_MAX) r[n++] = (float)avg / (float)baseMax[i];   // 확실히 흰 센서만
   }
   if (n < 2) {
     Serial.println(F("[출발 보정] 흰 바닥을 보는 센서가 2개 미만이라 고정값 그대로"));
     return;
   }
-
+  // 가운데값(중앙값) 사용 -> 센서 하나가 튀어도 영향 적음
   for (uint8_t a = 0; a < n; a++)
     for (uint8_t b = a + 1; b < n; b++)
       if (r[b] < r[a]) { float t = r[a]; r[a] = r[b]; r[b] = t; }
@@ -514,12 +634,14 @@ void applyStartScale() {
   Serial.print(F(" (흰 센서 ")); Serial.print(n); Serial.println(F("개 기준) -> 이번 주행만 적용"));
 }
 
-bool started = false;
-bool gateArmed = false;
+// ---- 출발 대기 ----
+bool started = false;        // false = 대기 (모터 정지)
+bool gateArmed = false;      // 종이 확인됨 / 카운트다운 중
 unsigned long paperSince = 0, lineSince = 0, otherSince = 0;
 unsigned long lastBlink = 0;
 bool blinkOn = false;
 
+// 대기 중 센서가 보는 것: 전부 흰색 / 선(붙은 검정 1~3개) / 전부 검정 / 그 밖
 Look look() {
   uint8_t dark = 0;
   int8_t first = -1, last = -1;
@@ -534,6 +656,7 @@ Look look() {
 
 void gateReset() { gateArmed = false; paperSince = lineSince = otherSince = 0; }
 
+// 출발 조건이 아닌 게 보일 때: 잠깐(종이를 빼는 중 등)은 봐주고, 오래가면 처음부터
 void gateOther(unsigned long ms) {
   paperSince = 0;
   if (!otherSince) otherSince = ms;
@@ -544,6 +667,7 @@ void gateOther(unsigned long ms) {
   }
 }
 
+// 대기 중 2 ms마다 부름. 출발할 때가 되면 true
 bool gateUpdate(unsigned long ms) {
   Look k = look();
   if (START_MODE == START_PAPER) {
@@ -566,14 +690,14 @@ bool gateUpdate(unsigned long ms) {
     gateOther(ms);
     return false;
   }
-
+  // START_AUTO: 선 위에 가만히 두면 AUTO_DELAY_MS 뒤 출발 (전부 흰색 = 책상 위면 절대 안 감)
   if (k == SEE_LINE) {
     otherSince = 0;
     if (!lineSince) {
       lineSince = ms;
       gateArmed = true;
       Serial.print(F("[대기] 선 확인 -> "));
-      Serial.print(AUTO_DELAY_MS / (1000.0 * TIME_SCALE), 2);
+      Serial.print(AUTO_DELAY_MS / 1000.0, 1);
       Serial.println(F("초 뒤 출발 (손 떼세요)"));
     }
     return ms - lineSince >= AUTO_DELAY_MS;
@@ -582,6 +706,7 @@ bool gateUpdate(unsigned long ms) {
   return false;
 }
 
+// 대기 중 LED: 천천히 깜빡 = 기다리는 중, 빠르게 깜빡 = 준비 완료 / 카운트다운
 void gateLed(unsigned long ms) {
   if (LED_PIN == 255) return;
   unsigned long period = gateArmed ? 100 : 500;
@@ -597,6 +722,7 @@ void printLook() {
   else                    Serial.println(F("-> 그 밖"));
 }
 
+// 대기 중 시리얼 명령: c = 보정해서 저장, p = 보정값 보기, s = 센서 보기
 void handleSerial() {
   while (Serial.available()) {
     char c = Serial.read();
@@ -619,11 +745,11 @@ void handleSerial() {
 }
 
 void beginRun() {
-  applyStartScale();
+  applyStartScale();   // 2-8: 지금 흰색 비율로 이번 주행 보정값 맞춤
   readSensors();
   lastPos = weightedPos(0, NUM_SENSORS - 1);
   goodPos = lastPos;
-  resetD(0);
+  lastError = 0;
   mode = M_NORMAL;
   rampActive = false;
   evSide = 0; evLoops = 0; evIsCorner = false;
@@ -632,7 +758,7 @@ void beginRun() {
   gateReset();
   started = true;
   runStart = millis();
-  startRampOn = (START_RAMP_MS > 0);
+  startRampOn = (START_RAMP_MS > 0);   // 0에서 천천히 가속
   updateLed();
   Serial.println(F("출발!"));
 }
@@ -640,24 +766,21 @@ void beginRun() {
 void endRun(const __FlashStringHelper *why) {
   startRampOn = false;
   setMotors(0, 0);
-  for (uint8_t i = 0; i < NUM_SENSORS; i++) { calMin[i] = baseMin[i]; calMax[i] = baseMax[i]; }
+  for (uint8_t i = 0; i < NUM_SENSORS; i++) { calMin[i] = baseMin[i]; calMax[i] = baseMax[i]; }   // 대기 중엔 고정 보정값으로 되돌림
   started = false;
   gateReset();
   Serial.println(why);
 }
 
 void setup() {
-
-  TCCR0B = (TCCR0B & 0xF8) | 0x02;
-
-  ADCSRA = (ADCSRA & 0xF8) | 0x04;
+  if (PWM_7K8) TCCR0B = (TCCR0B & 0b11111000) | 0b010;   // Timer0 분주비 8 -> 5·6번 핀 약 7.8 kHz
   pinMode(L_PWM, OUTPUT); pinMode(L_DIR, OUTPUT);
   pinMode(R_PWM, OUTPUT); pinMode(R_DIR, OUTPUT);
   analogWrite(L_PWM, 0);  analogWrite(R_PWM, 0);
   setMotors(0, 0);
   if (LED_PIN != 255) pinMode(LED_PIN, OUTPUT);
 
-  Serial.begin(57600);
+  Serial.begin(57600);   // 115200은 16MHz에서 오차(약 2%)가 커서 글자가 가끔 빠졌음 -> 57600 (12/20)
   Serial.println(F("라인트레이서(마커 버전). 모터는 출발 신호 전까지 안 돌아요."));
   if (useCodeCal()) {
     Serial.println(F("코드(2-7)에 넣은 보정값을 써요."));
@@ -669,14 +792,17 @@ void setup() {
     Serial.println(F("!! 저장된 보정값이 없어서 기본값을 써요. 트랙 위에서 'c'로 보정하세요."));
   }
   printCal();
-  saveBase();
+  saveBase();   // 고정 보정값 기억 (출발 보정은 이 값에서 계산)
   if (START_MODE == START_PAPER) Serial.println(F("출발: 종이 위에 올려 두고, 종이를 빼면 출발"));
-  else { Serial.print(F("출발: 선 위에 가만히 두면 ")); Serial.print(AUTO_DELAY_MS / (1000.0 * TIME_SCALE), 2); Serial.println(F("초 뒤 출발")); }
+  else { Serial.print(F("출발: 선 위에 가만히 두면 ")); Serial.print(AUTO_DELAY_MS / 1000.0, 1); Serial.println(F("초 뒤 출발")); }
   Serial.println(F("명령: c = 보정해서 저장, p = 보정값 보기, s = 센서 보기"));
   started = false;
   gateReset();
 }
 
+// ---------------------------------------------------------------------
+// 8. 주행 (2 ms마다 한 번)
+// ---------------------------------------------------------------------
 void loop() {
   static unsigned long lastLoop = 0;
   unsigned long now = micros();
@@ -684,6 +810,7 @@ void loop() {
   lastLoop = now;
   unsigned long ms = millis();
 
+  // ---- 출발 전: 모터 정지, 출발 신호만 기다림 ----
   if (!started) {
     setMotors(0, 0);
     handleSerial();
@@ -695,9 +822,13 @@ void loop() {
 
   Seen s = analyze();
 
-  int8_t markerSide = 0;
-  int8_t cornerHint = 0;
-
+  // ---- (A) 넓어짐 이벤트 추적 -> 마커인지 코너인지 판정 ----
+  //  마커: 넓어졌다가 끝났는데 가운데 선이 그대로 있음
+  //  코너: 넓어진 채로 가운데 선까지 사라짐
+  //  (넓어지기 "시작"이 아니라 "끝"에서 판정해야 코너를 마커로 착각하지 않아요)
+  int8_t markerSide = 0;   // 이번 루프에 확인된 마커 쪽
+  int8_t cornerHint = 0;   // 넓어진 채로 선이 사라졌으면 그쪽 = 코너 방향
+  // 마커 후보 확인: 몇 번 더 선이 이어져야 진짜 마커. 그 사이 선이 사라지면 코너였음
   if (pendSide != 0) {
     if (!s.found) {
       cornerHint = pendSide;
@@ -709,11 +840,11 @@ void loop() {
         logEvent(F("마커 확인"), markerSide);
       }
     } else {
-      pendSide = 0;
+      pendSide = 0;          // 다시 넓어짐 -> 후보 취소
     }
   }
-  if ((long)(crossUntil - ms) > 0 || (TRACK == 1 && (long)(crossHoldUntil - ms) > 0)) {
-    evSide = 0; evLoops = 0; evIsCorner = false;
+  if ((long)(crossUntil - ms) > 0) {
+    evSide = 0; evLoops = 0; evIsCorner = false;   // 가로선 근처: 마커 판정 안 함
   } else if (s.found && (s.ext == -1 || s.ext == 1)) {
     if (evSide == s.ext) {
       if (evLoops < 255) evLoops++;
@@ -721,7 +852,7 @@ void loop() {
       evSide = s.ext;
       evLoops = 1;
       evStartPos = s.pos;
-
+      // 예고 중에 도는 쪽으로 넓어지는 건 코너 자체 (마커 아님)
       evIsCorner = (mode == M_ARMED && s.ext == turnDir);
     }
   } else if (evSide != 0) {
@@ -730,7 +861,7 @@ void loop() {
     } else if (!evIsCorner && s.ext == 0 && evLoops >= MARKER_MIN_LOOPS &&
                abs(s.pos - evStartPos) <= 1000) {
       if (MARKER_CONFIRM_LOOPS > 0) {
-        pendSide = evSide;
+        pendSide = evSide;   // 바로 인정하지 않고 후보로 (위에서 확인)
         pendLoops = 0;
       } else {
         markerSide = evSide;
@@ -742,32 +873,28 @@ void loop() {
     evIsCorner = false;
   }
 
-  if (TRACK == 1) {
-    if (markerSide < 0) markerSide = 0;
-    if (cornerHint > 0) cornerHint = 0;
-  }
-  bool crossHold = (TRACK == 1) && ((long)(crossHoldUntil - ms) > 0);
+  // ---- 선을 잃은 시간 추적 (12/21): 짧게 놓친 건 회전하지 않고 마지막 위치 쪽으로 계속 달림 ----
   static bool lostOn = false;
   static unsigned long lostStart = 0;
-  static int8_t lostHint = 0;
+  static int8_t lostHint = 0;        // 선이 사라진 순간의 코너 방향 (회전할 때 씀)
   if (s.found) lostOn = false;
   else if (!lostOn) { lostOn = true; lostStart = ms; lostHint = cornerHint; }
   bool lostShort = lostOn && (ms - lostStart < LOST_HOLD_MS);
 
+  // ---- (B) 상태 기계 ----
   switch (mode) {
 
     case M_NORMAL: {
-      if (!s.found && crossHold) { int b = currentBaseSpeed(ms); setMotors(b, b); break; }
-      if (!s.found && lostShort) { drivePD(lastPos, currentBaseSpeed(ms), KP, KD); break; }
       if (!s.found) {
+        if (lostShort) { drivePD(lastPos, currentBaseSpeed(ms), KP, KD); break; }   // 잠깐 놓침: 마지막 위치 쪽으로
+        // 센서 증거: 넓어진 쪽 > 마지막으로 본 쪽
         int8_t dir = lostHint != 0 ? lostHint : (lastPos >= CENTER ? 1 : -1);
-        startSpin(dir, ms, false);
-        spinMotors();
+        startSpin(dir, ms);
+        setMotors(dir * SPIN_SPEED, -dir * SPIN_SPEED);
         break;
       }
-      if (TRACK == 1 && (s.ext == 2 || (crossHold && s.ext != 0))) { int b = currentBaseSpeed(ms); setMotors(b, b); break; }
       if (USE_MARKERS && markerSide != 0) {
-        arm(-markerSide, ms);
+        arm(-markerSide, ms);   // 마커 반대쪽으로 돌 예정
         drivePD(s.pos, SHARP_SPEED, SHARP_KP, SHARP_KD);
         break;
       }
@@ -776,27 +903,27 @@ void loop() {
     }
 
     case M_ARMED: {
-      if (!s.found && crossHold) { setMotors(SHARP_SPEED, SHARP_SPEED); break; }
-      if (!s.found && lostShort) { drivePD(lastPos, SHARP_SPEED, SHARP_KP, SHARP_KD); break; }
       if (!s.found) {
-
+        if (lostShort) { drivePD(lastPos, SHARP_SPEED, SHARP_KP, SHARP_KD); break; }   // 잠깐 놓침
+        // 선이 사라짐: 센서 증거가 있으면 그걸 믿고, 없을 때만 예고 방향
+        // (마커 없는 함정 코너에서 지난 예고를 믿고 반대로 도는 것 방지)
         int8_t dir = turnDir;
         int lastErr = lastPos - CENTER;
         if (lostHint != 0) dir = lostHint;
         else if (lastErr >  SIDE_TRUST_ERR) dir = 1;
         else if (lastErr < -SIDE_TRUST_ERR) dir = -1;
-        startSpin(dir, ms, ARC_AFTER_MARKER);
-        spinMotors();
+        startSpin(dir, ms);
+        setMotors(dir * SPIN_SPEED, -dir * SPIN_SPEED);
         break;
       }
       if (markerSide != 0) {
-        arm(-markerSide, ms);
+        arm(-markerSide, ms);   // 새 마커 -> 예고 갱신 (타이머도 다시)
       }
 
       int err = s.pos - CENTER;
-
+      // 1단계: 예고 방향으로 오차가 벌어지거나, 그쪽으로 넓어지면 커브 시작
       if (turnDir * err > TURN_START_ERR || s.ext == turnDir) turnStarted = true;
-
+      // 2단계: 커브 시작 뒤 오차가 가운데로 돌아와 유지되면 커브 완료
       if (turnStarted && abs(err) < TURN_END_ERR) {
         if (endLoops < 255) endLoops++;
       } else {
@@ -815,8 +942,8 @@ void loop() {
       }
 
       if (BRAKE_MS > 0 && ms - armTime < BRAKE_MS) {
-        setMotors(-BRAKE_SPEED, -BRAKE_SPEED);
-        resetD(err);
+        setMotors(-BRAKE_SPEED, -BRAKE_SPEED);   // 짧게 역방향 = 감속
+        lastError = err;
       } else {
         drivePD(s.pos, SHARP_SPEED, SHARP_KP, SHARP_KD);
       }
@@ -825,29 +952,28 @@ void loop() {
 
     case M_SPIN: {
       if (s.found) {
-        resetD(s.pos - CENTER);
-        bool wasArc = spinArc;
+        lastError = s.pos - CENTER;   // D가 튀지 않게
         backToNormal(ms, F("[일반] 선 다시 찾음"));
-        if (!wasArc) rampActive = false;
         drivePD(s.pos, currentBaseSpeed(ms), KP, KD);
         break;
       }
-      if (ms - spinStart > (spinArc ? ARC_STOP_MS : SPIN_STOP_MS)) {
+      if (ms - spinStart > SPIN_STOP_MS) {   // 너무 오래 못 찾음 -> 정지하고 다시 대기
         endRun(F("[정지] 선을 못 찾음 -> 다시 대기 (다시 출발하려면 출발 신호부터)"));
         return;
       }
-      spinMotors();
+      setMotors(spinDir * SPIN_SPEED, -spinDir * SPIN_SPEED);
       break;
     }
   }
 
+  // ---- (C) 디버그 출력 ----
   if (DEBUG_PRINT) {
     static unsigned long lastPrint = 0;
     if (ms - lastPrint > 100) {
       lastPrint = ms;
       for (uint8_t i = 0; i < NUM_SENSORS; i++) { Serial.print(sensorVal[i]); Serial.print('\t'); }
       Serial.print(F("pos=")); Serial.print(s.pos);
-      Serial.print(F(" ext=")); Serial.print((int)s.ext);
+      Serial.print(F(" ext=")); Serial.print((int)s.ext);   // int8_t는 글자로 찍혀서 int로
       Serial.print(F(" mode="));
       if (mode == M_NORMAL)     Serial.print(F("일반"));
       else if (mode == M_ARMED) Serial.print(F("예고"));
