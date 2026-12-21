@@ -14,6 +14,7 @@
 //  12/21 직선 와리가리: KD를 20 ms 전 위치와 비교(D_SPAN_MS), KD 0.8 -> 0.5
 //  12/21 직선 잔떨림: D 비교 40 ms, KD 0.25, 예고 KD 0.2  (= 후보 2, line_tracer_230_c2)
 //  12/21 예고 150 실차: 떨림 늘고 느려지고 한 바퀴 회전까지 -> 후보 2(예고 130)로 되돌림
+//  12/21 후보 2 재시험(10:24, 8.0~8.4 V): 직각 코너 지나쳐 180° 회전 -> 선 놓치면 80 ms 뒤로 간 뒤 회전 (LOST_BACK_MS)
 //
 //  원본(상태 없는 기본 PD 버전): ../line_tracer/line_tracer.ino  <- 그대로 둠
 //  보드: Arduino Pro or Pro Mini, ATmega328P (5V, 16 MHz)
@@ -128,6 +129,11 @@ const unsigned long RAMP_MS = 300;  // 급커브 뒤 SHARP_SPEED -> BASE_SPEED �
 // 2-3. 선을 잃었을 때 제자리 회전
 const int SPIN_SPEED = 130;
 const unsigned long SPIN_STOP_MS = 1500;  // 이만큼 못 찾으면 정지
+// 12/21 실차(10:24 영상): 오른쪽 마커 없는 직각 코너를 지나친 뒤 제자리 회전 -> 센서(바퀴축 4 cm 앞)가 나가는 길에 안 닿고
+//   180° 돌아 들어온 길을 잡아서 거꾸로 감. -> 예고 없이 선을 놓치면 회전 전에 잠깐 뒤로 가서 센서를 코너 위로 되돌림
+//   시뮬: 다시 찾느라 도는 각도 30° -> 8~12°, 한 바퀴 +0.1초. 마커 뒤 곡선 주행(2-3b)에는 안 씀
+const unsigned long LOST_BACK_MS = 80;     // 0 = 안 씀 (예전처럼 바로 회전). 코너에서 아직 지나치면 120
+const int LOST_BACK_SPEED = 180;           // 그때 뒤로 가는 속도
 const int SIDE_TRUST_ERR = 1500;  // 예고 중 선을 잃었을 때, 마지막 위치가 이만큼
                                   // 한쪽으로 치우쳐 있었으면 마커보다 그쪽을 믿음
 
@@ -488,19 +494,25 @@ void arm(int8_t dir, unsigned long ms) {
 }
 
 bool spinArc = false;   // true = 곡선 주행(마커 뒤), false = 제자리 회전
+unsigned long backUntil = 0;   // 이 시각까지는 회전 대신 뒤로 (LOST_BACK_MS)
 
 void startSpin(int8_t dir, unsigned long ms, bool arc) {
   mode = M_SPIN;
   spinDir = dir;
   spinArc = arc;
   spinStart = ms;
+  backUntil = arc ? ms : ms + LOST_BACK_MS;   // 예고 없이 놓쳤을 때만 먼저 뒤로
   if (arc) logEvent(F("[곡선] 마커 뒤 선 잃음, 곡선으로 돎"), dir);
   else     logEvent(F("[회전] 선 잃음, 회전"), dir);
   updateLed();
 }
 
 // 회전 중 모터: 곡선이면 바깥 바퀴 ARC_OUTER + 안쪽 ARC_INNER (둘 다 앞으로), 아니면 제자리 회전
-void spinMotors() {
+void spinMotors(unsigned long ms) {
+  if (!spinArc && (long)(backUntil - ms) > 0) {   // 먼저 뒤로 (센서를 코너 위로)
+    setMotors(-LOST_BACK_SPEED, -LOST_BACK_SPEED);
+    return;
+  }
   if (spinArc) {
     if (spinDir > 0) setMotors(ARC_OUTER, ARC_INNER);   // 우회전: 왼쪽 바퀴가 바깥
     else             setMotors(ARC_INNER, ARC_OUTER);   // 좌회전: 오른쪽 바퀴가 바깥
@@ -898,7 +910,7 @@ void loop() {
         // 센서 증거: 넓어진 쪽 > 마지막으로 본 쪽
         int8_t dir = cornerHint != 0 ? cornerHint : (lastPos >= CENTER ? 1 : -1);
         startSpin(dir, ms, false);
-        spinMotors();
+        spinMotors(ms);
         break;
       }
       if (USE_MARKERS && markerSide != 0) {
@@ -920,7 +932,7 @@ void loop() {
         else if (lastErr >  SIDE_TRUST_ERR) dir = 1;
         else if (lastErr < -SIDE_TRUST_ERR) dir = -1;
         startSpin(dir, ms, ARC_AFTER_MARKER);   // 마커 뒤 끊김 = 코너 -> 곡선 주행
-        spinMotors();
+        spinMotors(ms);
         break;
       }
       if (markerSide != 0) {
@@ -968,7 +980,7 @@ void loop() {
         endRun(F("[정지] 선을 못 찾음 -> 다시 대기 (다시 출발하려면 출발 신호부터)"));
         return;
       }
-      spinMotors();
+      spinMotors(ms);
       break;
     }
   }

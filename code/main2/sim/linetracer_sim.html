@@ -192,6 +192,8 @@ const SPEC = [
   ['drive','MAX_STEP','2 ms당 명령 변화 최대 (12/21, 255 = 제한 없음)',1,255,1,255,'both','const int MAX_STEP = {v};'],
   ['drive','START_RAMP_MS','출발 가속 시간 ms (12/21, 0 = 안 씀)',0,3000,100,0,'both','const unsigned long START_RAMP_MS = {v};'],
   ['drive','LOST_TURN_SPEED','선 잃었을 때 회전 속도',50,255,5,150,'pd','const int LOST_TURN_SPEED = {v};'],
+  ['drive','LOST_BACK_MS','선 잃으면 회전 전에 뒤로 가는 시간 ms (12/21, 예고 없을 때만. 0 = 안 씀)',0,300,10,0,'mk','const unsigned long LOST_BACK_MS = {v};'],
+  ['drive','LOST_BACK_SPEED','그때 뒤로 가는 속도',0,255,5,180,'mk','const int LOST_BACK_SPEED = {v};'],
   ['drive','SPIN_SPEED','선 잃었을 때 회전 속도',50,255,5,130,'mk','const int SPIN_SPEED = {v};'],
   ['marker','ARC_AFTER_MARKER','마커 뒤 선이 끊기면 곡선으로 돎 (12/21, 팀원 main3 방식. 끄면 제자리 회전)',0,1,1,0,'mk','const bool ARC_AFTER_MARKER = {v};'],
   ['marker','ARC_OUTER','곡선 주행 바깥 바퀴',0,255,5,120,'mk','const int  ARC_OUTER = {v};'],
@@ -345,9 +347,10 @@ class MarkerFW {
     return p.SHARP_SPEED + Math.trunc((p.BASE_SPEED - p.SHARP_SPEED) * t / p.RAMP_MS);
   }
   arm(dir, ms, log) { Object.assign(this, {mode: 'A', turnDir: dir, armTime: ms, turnStarted: false, endLoops: 0}); log('[예고] 곧 ' + (dir > 0 ? '우회전' : '좌회전'), 'arm'); }
-  spin(dir, ms, log, arc) { Object.assign(this, {mode: 'S', spinDir: dir, spinStart: ms, spinArc: !!arc}); log((arc ? '[곡선] 마커 뒤 선 잃음 → ' : '[회전] 선 잃음 → ') + sideName(dir) + '으로', 'spin'); }
+  spin(dir, ms, log, arc) { Object.assign(this, {mode: 'S', spinDir: dir, spinStart: ms, spinArc: !!arc, backUntil: arc ? 0 : ms + (this.p.LOST_BACK_MS || 0)}); log((arc ? '[곡선] 마커 뒤 선 잃음 → ' : '[회전] 선 잃음 → ') + sideName(dir) + '으로', 'spin'); }
   // 회전 중 모터: 곡선이면 바깥 바퀴 ARC_OUTER, 안쪽 ARC_INNER (둘 다 앞으로), 아니면 제자리 회전
-  spinCmd() { const p = this.p, d = this.spinDir; if (this.spinArc) return d > 0 ? [p.ARC_OUTER, p.ARC_INNER] : [p.ARC_INNER, p.ARC_OUTER]; return [d * p.SPIN_SPEED, -d * p.SPIN_SPEED]; }
+  //   12/21: 예고 없이 선을 놓치면 LOST_BACK_MS 동안 먼저 뒤로 (코너를 지나친 센서를 코너 위로 되돌린 뒤 회전)
+  spinCmd(ms) { const p = this.p, d = this.spinDir; if (!this.spinArc && ms < this.backUntil) return [-p.LOST_BACK_SPEED, -p.LOST_BACK_SPEED]; if (this.spinArc) return d > 0 ? [p.ARC_OUTER, p.ARC_INNER] : [p.ARC_INNER, p.ARC_OUTER]; return [d * p.SPIN_SPEED, -d * p.SPIN_SPEED]; }
   normal(ms, why, log) { Object.assign(this, {mode: 'N', rampStart: ms, rampActive: true}); log('[일반] ' + why, 'normal'); }
   step(sv, ms, log) {
     const p = this.p, s = this.analyze(sv, ms);
@@ -371,7 +374,7 @@ class MarkerFW {
       this.evSide = 0; this.evLoops = 0; this.evIsCorner = false;
     }
     if (this.mode === 'N') {
-      if (!s.found) { const d = ch || (this.lastPos >= CENTER ? 1 : -1); this.spin(d, ms, log); return [d * p.SPIN_SPEED, -d * p.SPIN_SPEED]; }
+      if (!s.found) { const d = ch || (this.lastPos >= CENTER ? 1 : -1); this.spin(d, ms, log); return this.spinCmd(ms); }
       if (p.USE_MARKERS && mk) { this.arm(-mk, ms, log); return this.pd(s.pos, p.SHARP_SPEED, p.SHARP_KP, p.SHARP_KD); }
       return this.pd(s.pos, this.base(ms), p.KP, p.KD, true);
     }
@@ -379,7 +382,7 @@ class MarkerFW {
       if (!s.found) {
         let d = this.turnDir; const le = this.lastPos - CENTER;
         if (ch) d = ch; else if (le > p.SIDE_TRUST_ERR) d = 1; else if (le < -p.SIDE_TRUST_ERR) d = -1;
-        this.spin(d, ms, log, p.ARC_AFTER_MARKER); return this.spinCmd();
+        this.spin(d, ms, log, p.ARC_AFTER_MARKER); return this.spinCmd(ms);
       }
       if (mk) this.arm(-mk, ms, log);
       const e = s.pos - CENTER;
@@ -393,7 +396,7 @@ class MarkerFW {
     // 회전
     if (s.found) { this.setErr(s.pos - CENTER); this.stopped = false; this.normal(ms, '선 다시 찾음', log); return this.pd(s.pos, this.base(ms), p.KP, p.KD, true); }
     if (ms - this.spinStart > (this.spinArc ? p.ARC_STOP_MS : SPIN_STOP_MS)) { this.stopped = true; return [0, 0]; }
-    return this.spinCmd();
+    return this.spinCmd(ms);
   }
 }
 
@@ -585,12 +588,12 @@ $('defaults').addEventListener('click', () => { P = {...DEF}; renderParams(); bu
 const PRESET_230 = {BASE_SPEED:230, KP:0.30, KD:0.25, D_SPAN_MS:40, STEER_TABLE:1, STEER_1:130, STEER_2:500, STEER_3:800,
   KEEP_DIFF:1, MAX_REVERSE:255, MAX_STEP:255, START_RAMP_MS:1000, SPIN_SPEED:130,
   USE_MARKERS:1, SHARP_SPEED:130, SHARP_KP:0.15, SHARP_KD:0.2, SHARP_TIMEOUT_MS:300, BRAKE_MS:0, RAMP_MS:300, SIDE_TRUST_ERR:1500,
-  ARC_AFTER_MARKER:1, ARC_OUTER:120, ARC_INNER:20, ARC_STOP_MS:1000,
+  ARC_AFTER_MARKER:1, ARC_OUTER:120, ARC_INNER:20, ARC_STOP_MS:1000, LOST_BACK_MS:80, LOST_BACK_SPEED:180,
   DARK_TH:500, LINE_MAX_WIDTH:2, MARKER_MIN_LOOPS:3, MARKER_CONFIRM_LOOPS:5, CROSS_IGNORE_MS:150, TURN_START_ERR:1500, TURN_END_ERR:500, TURN_END_LOOPS:5,
   PWM_HZ:7812, DRIVER_DELAY_US:0};
 $('preset230').addEventListener('click', () => { algo = 'mk'; $('algo').value = 'mk'; P = {...DEF, ...PRESET_230}; renderParams(); markUsed(); buildTrack(); save(); reset(); });
 // code/main2/line_tracer_200: 230 코드와 같고 기본 속도 200, 3·5번 100, 2·6번 450 (12/21 실차: 150/500이면 더 튐)
-const PRESET_200 = {...PRESET_230, BASE_SPEED: 200, STEER_1: 100, STEER_2: 450, STEER_3: 800, KD: 0.5, D_SPAN_MS: 20, SHARP_SPEED: 130, SHARP_KD: 0.8};   // 200 코드는 아직 D 20 ms / KD 0.5
+const PRESET_200 = {...PRESET_230, BASE_SPEED: 200, STEER_1: 100, STEER_2: 450, STEER_3: 800, KD: 0.5, D_SPAN_MS: 20, SHARP_SPEED: 130, SHARP_KD: 0.8, LOST_BACK_MS: 0};   // 200 코드는 아직 D 20 ms / KD 0.5
 $('preset200').addEventListener('click', () => { algo = 'mk'; $('algo').value = 'mk'; P = {...DEF, ...PRESET_200}; renderParams(); markUsed(); buildTrack(); save(); reset(); });
 function cppText() {
   const name = algo === 'pd' ? 'line_tracer.ino' : 'line_tracer_marker.ino';
