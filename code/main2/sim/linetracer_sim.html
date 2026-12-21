@@ -180,6 +180,9 @@ const SPEC = [
   ['drive','KP','KP (핸들)',0,0.3,0.005,0.05,'both','float KP = {v};'],
   ['drive','KD','KD (쇼크 업소버)',0,5,0.05,0.8,'both','float KD = {v};'],
   ['drive','STEER_TABLE','칸별 꺾는 양 사용 (12/21, 일반 모드에서 KP 대신)',0,1,1,0,'mk','const bool STEER_TABLE = {v};'],
+  ['drive','STEER_H','선이 4번과 3·5번 사이(반 칸)일 때 꺾는 양 (12/21, -1 = 한 칸 값의 절반)',-1,300,5,-1,'mk','const int STEER_H = {v};'],
+  ['drive','STRAIGHT_MS','직선 확인 시간 ms (12/21, 한 칸 안쪽에 이만큼 머물면 3·5번을 STEER_1S로. 0 = 안 씀)',0,1000,10,0,'mk','const unsigned long STRAIGHT_MS = {v};'],
+  ['drive','STEER_1S','직선일 때 3·5번 꺾는 양 (STRAIGHT_MS 켜졌을 때)',0,400,5,100,'mk','const int STEER_1S = {v};'],
   ['drive','STEER_1','선이 3·5번(한 칸)일 때 꺾는 양',0,400,5,50,'mk','const int STEER_1 = {v};'],
   ['drive','STEER_2','선이 2·6번(두 칸)일 때 꺾는 양',0,600,5,180,'mk','const int STEER_2 = {v};'],
   ['drive','STEER_3','선이 1·7번(끝)일 때 꺾는 양',0,800,5,400,'mk','const int STEER_3 = {v};'],
@@ -314,18 +317,27 @@ class MarkerFW {
     return s;
   }
   // 12/21: 칸별 꺾는 양. 오차 0/1000/2000/3000(가운데/한 칸/두 칸/끝)에서 0/STEER_1/STEER_2/STEER_3, 사이는 직선으로 이음
-  steerP(e) { const p = this.p, a = Math.min(Math.abs(e), 3000), pts = [0, p.STEER_1, p.STEER_2, p.STEER_3], i = Math.min(2, Math.floor(a / 1000)), f = (a - i * 1000) / 1000;
-    return Math.sign(e) * (pts[i] + (pts[i + 1] - pts[i]) * f); }
+  //   12/21: 반 칸(오차 500, 선이 4번과 3·5번 사이) 값 STEER_H를 따로 둠. -1이면 STEER_1의 절반 (예전과 같음)
+  //   12/21: 직선 확인(STRAIGHT_MS): 오차가 한 칸(1000) 안쪽에 이만큼 계속 머물면 직선으로 보고 3·5번 값을 STEER_1S로 (0 = 안 씀)
+  //   한 번이라도 한 칸 밖으로 나가면 바로 원래 값. 마커 없는 함정 코너 들어갈 때·커브 빠져나올 때는 원래대로 세게 꺾게
+  steerP(e) { const p = this.p, a = Math.min(Math.abs(e), 3000);
+    this.calm = a <= 1000 ? (this.calm || 0) + 2 : 0;   // 제어 주기 2 ms
+    const s1 = (p.STRAIGHT_MS > 0 && this.calm >= p.STRAIGHT_MS) ? p.STEER_1S : p.STEER_1;
+    const h = (p.STEER_H ?? -1) < 0 ? s1 / 2 : p.STEER_H;
+    const xs = [0, 500, 1000, 2000, 3000], ys = [0, h, s1, p.STEER_2, p.STEER_3];
+    let i = 0; while (i < 3 && a > xs[i + 1]) i++;
+    return Math.sign(e) * (ys[i] + (ys[i + 1] - ys[i]) * (a - xs[i]) / (xs[i + 1] - xs[i])); }
   // 12/21: D는 D_SPAN_MS 전(제어 주기 2 ms 기준 n번 전) 오차와 비교. 2 ms면 예전과 같음 (바로 전과 비교)
   //   실제 센서처럼 위치가 계단으로 바뀌면, 바로 전과 비교하는 D는 칸이 바뀌는 2 ms 한 번만 튀어서 흔들림을 못 잡음
   pd(pos, base, kp, kd, tbl) {
     const e = pos - CENTER, n = Math.max(1, Math.round((this.p.D_SPAN_MS || 2) / 2));
     if (!this.eh || this.eh.length !== n) this.eh = new Array(n).fill(this.lastError);
+    if (!tbl) this.calm = 0;   // 예고 모드 등 표를 안 쓰는 동안은 직선 확인을 처음부터
     const P = (tbl && this.p.STEER_TABLE) ? this.steerP(e) : kp * e, c = Math.trunc(P + kd * (e - this.eh[0]));
     this.eh.shift(); this.eh.push(e); this.lastError = e;
     return keepDiff(this.p, base + c, base - c);
   }
-  setErr(e) { this.lastError = e; if (this.eh) this.eh.fill(e); }   // D가 튀지 않게 기록을 지금 값으로 채움
+  setErr(e) { this.lastError = e; this.calm = 0; if (this.eh) this.eh.fill(e); }   // D가 튀지 않게 기록을 지금 값으로 채움
   base(ms) {
     const p = this.p; if (!this.rampActive) return p.BASE_SPEED;
     const t = ms - this.rampStart;
@@ -570,7 +582,7 @@ $('algo').addEventListener('change', e => { algo = e.target.value; markUsed(); s
 $('defaults').addEventListener('click', () => { P = {...DEF}; renderParams(); buildTrack(); save(); reset(); });
 // 12/21: code/main2/line_tracer_230 의 지금 값 (코드를 바꾸면 여기도 같이 바꾸기)
 //   PWM 7.8 kHz + 드라이버 지연 0 은 코드가 아니라 로봇 가정 (오실로스코프상 7.8 kHz에서 듀티가 깎이지 않음)
-const PRESET_230 = {BASE_SPEED:230, KP:0.30, KD:0.5, D_SPAN_MS:20, STEER_TABLE:1, STEER_1:150, STEER_2:500, STEER_3:800,
+const PRESET_230 = {BASE_SPEED:230, KP:0.30, KD:0.5, D_SPAN_MS:20, STEER_TABLE:1, STEER_1:130, STEER_2:500, STEER_3:800,
   KEEP_DIFF:1, MAX_REVERSE:255, MAX_STEP:255, START_RAMP_MS:1000, SPIN_SPEED:130,
   USE_MARKERS:1, SHARP_SPEED:130, SHARP_KP:0.15, SHARP_KD:0.8, SHARP_TIMEOUT_MS:300, BRAKE_MS:0, RAMP_MS:300, SIDE_TRUST_ERR:1500,
   ARC_AFTER_MARKER:1, ARC_OUTER:120, ARC_INNER:20, ARC_STOP_MS:1000,
@@ -578,7 +590,7 @@ const PRESET_230 = {BASE_SPEED:230, KP:0.30, KD:0.5, D_SPAN_MS:20, STEER_TABLE:1
   PWM_HZ:7812, DRIVER_DELAY_US:0};
 $('preset230').addEventListener('click', () => { algo = 'mk'; $('algo').value = 'mk'; P = {...DEF, ...PRESET_230}; renderParams(); markUsed(); buildTrack(); save(); reset(); });
 // code/main2/line_tracer_200: 230 코드와 같고 기본 속도 200, 3·5번 100, 2·6번 450 (12/21 실차: 150/500이면 더 튐)
-const PRESET_200 = {...PRESET_230, BASE_SPEED: 200, STEER_1: 100, STEER_2: 450};
+const PRESET_200 = {...PRESET_230, BASE_SPEED: 200, STEER_1: 100, STEER_2: 450, STEER_3: 800};
 $('preset200').addEventListener('click', () => { algo = 'mk'; $('algo').value = 'mk'; P = {...DEF, ...PRESET_200}; renderParams(); markUsed(); buildTrack(); save(); reset(); });
 function cppText() {
   const name = algo === 'pd' ? 'line_tracer.ino' : 'line_tracer_marker.ino';

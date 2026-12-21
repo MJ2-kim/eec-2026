@@ -103,7 +103,7 @@ const uint8_t D_SPAN_LOOPS = (D_SPAN_MS / 2 < 1) ? 1 : (D_SPAN_MS / 2 > 32 ? 32 
 //   실차: 직선에서 아직 흔들리면 STEER_1을 200 -> 150, 커브에서 바깥으로 밀리면 STEER_2/3을 올리기
 //   예고 모드(마커 뒤)는 예전처럼 SHARP_KP를 씀. false면 예전 KP 방식
 const bool STEER_TABLE = true;
-const int  STEER_1 = 150;   // 3·5번 (한 칸). 12/21 실차: 200에서 직선 지그재그가 남아서 150. 더 흔들리면 120 (시뮬: 120 이하는 마커를 덜 봄)
+const int  STEER_1 = 130;   // 3·5번 (한 칸). 12/21 실차: 150에서 좌우 보정은 잡혔지만 직선 감속이 남아 130. 오른쪽 아래 마커 없는 직각 코너에서 선을 놓치면 150으로
 const int  STEER_2 = 500;   // 2·6번 (두 칸)
 const int  STEER_3 = 800;   // 1·7번 (끝)
 const int MAX_SPEED = 255;
