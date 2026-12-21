@@ -577,8 +577,8 @@ const PRESET_230 = {BASE_SPEED:230, KP:0.30, KD:0.5, D_SPAN_MS:20, STEER_TABLE:1
   DARK_TH:500, LINE_MAX_WIDTH:2, MARKER_MIN_LOOPS:3, MARKER_CONFIRM_LOOPS:5, CROSS_IGNORE_MS:150, TURN_START_ERR:1500, TURN_END_ERR:500, TURN_END_LOOPS:5,
   PWM_HZ:7812, DRIVER_DELAY_US:0};
 $('preset230').addEventListener('click', () => { algo = 'mk'; $('algo').value = 'mk'; P = {...DEF, ...PRESET_230}; renderParams(); markUsed(); buildTrack(); save(); reset(); });
-// code/main2/line_tracer_200: 230 코드와 같고 기본 속도만 200
-const PRESET_200 = {...PRESET_230, BASE_SPEED: 200};
+// code/main2/line_tracer_200: 230 코드와 같고 기본 속도 200, 3·5번 100, 2·6번 450 (12/21 실차: 150/500이면 더 튐)
+const PRESET_200 = {...PRESET_230, BASE_SPEED: 200, STEER_1: 100, STEER_2: 450};
 $('preset200').addEventListener('click', () => { algo = 'mk'; $('algo').value = 'mk'; P = {...DEF, ...PRESET_200}; renderParams(); markUsed(); buildTrack(); save(); reset(); });
 function cppText() {
   const name = algo === 'pd' ? 'line_tracer.ino' : 'line_tracer_marker.ino';
