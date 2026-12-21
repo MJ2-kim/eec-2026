@@ -155,12 +155,12 @@ export function run(fwP, trackIdx, seed, opts = {}) {
   const rule = opts.rule || (tr.cross ? 'cross' : 'nocross');
   const sdAt = (x, y) => { if (x < 0 || y < 0 || x >= MAP_W - 1 || y >= MAP_H - 1) return 40; const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0, i = y0 * MAP_W + x0;
     const q = (sdf[i] * (1 - fx) + sdf[i + 1] * fx) * (1 - fy) + (sdf[i + MAP_W] * (1 - fx) + sdf[i + MAP_W + 1] * fx) * fy; return (q - 128) / 4; };
-  const rng = mulberry32(seed * 7919 + 13), fw = new Main6FW(fwP, rule); if (opts.dbg) fw.dbg = [];
+  const rng = mulberry32(seed * 7919 + 13), fw = opts.FW ? new opts.FW(fwP, rule) : new Main6FW(fwP, rule); if (opts.dbg) fw.dbg = [];
   let x = START.x - START.dir * (R.SENSOR_FWD + 30), y = START.y, th = START.dir > 0 ? 0 : Math.PI;
   let vl = 0, vr = 0, t = 0, odo = 0, status = 'run', stopT = null, cmd = [0, 0];
   const vmax = R.RPM / 60 * Math.PI * R.WHEEL_D, thr = (R.LINE_W - DRAWN_W) / 2, sv = [0, 0, 0, 0, 0, 0, 0];
   const ev = {markers: 0, spins: 0};
-  const CTL = 0.00025, DT = 0.000125, LIMIT = 90;
+  const CTL = opts.ctl || 0.00025, DT = 0.000125, LIMIT = 90;
   let nextCtl = 0, prevW = 0, wSignFlips = 0, wAbsSum = 0, cmdJerk = 0, prevDiff = 0, offSum = 0, offMax = 0, nS = 0;
   const loss = 255 * (R.DRIVER_DELAY_US || 0) * 1e-6 * R.PWM_HZ;
   const wheel = (v, c, dt) => { const a = Math.max(0, Math.abs(c) - loss); const eff = a <= R.DEADBAND ? 0 : (a - R.DEADBAND) / (255 - R.DEADBAND);
@@ -176,7 +176,7 @@ export function run(fwP, trackIdx, seed, opts = {}) {
         let raw = Math.round(1000 - 800 * frac + (rng() * 2 - 1) * R.NOISE); raw = Math.min(1023, Math.max(0, raw));
         let v = Math.trunc((raw - 200) * 1000 / 800); v = Math.min(1000, Math.max(0, v)); sv[i] = 1000 - v;
       }
-      const ms = 40000 + Math.floor(t * 1000 * 8);
+      const ms = opts.FW ? Math.floor(t * 1e6) : 40000 + Math.floor(t * 1000 * 8);
       if (t === 0) fw.runStart = ms;
       cmd = fw.step(sv, ms, ev);
       const diff = cmd[0] - cmd[1]; cmdJerk += Math.abs(diff - prevDiff); prevDiff = diff;
