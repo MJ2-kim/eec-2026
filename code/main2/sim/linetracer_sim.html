@@ -586,14 +586,14 @@ $('defaults').addEventListener('click', () => { P = {...DEF}; renderParams(); bu
 // 12/21: code/main2/line_tracer_230 의 지금 값 (코드를 바꾸면 여기도 같이 바꾸기)
 //   PWM 7.8 kHz + 드라이버 지연 0 은 코드가 아니라 로봇 가정 (오실로스코프상 7.8 kHz에서 듀티가 깎이지 않음)
 const PRESET_230 = {BASE_SPEED:230, KP:0.22, KD:0.21, D_SPAN_MS:40, STEER_TABLE:1, STEER_1:130, STEER_2:400, STEER_3:800,
-  KEEP_DIFF:1, MAX_REVERSE:150, MAX_STEP:255, START_RAMP_MS:1000, SPIN_SPEED:130,
+  KEEP_DIFF:1, MAX_REVERSE:150, MAX_STEP:40, START_RAMP_MS:1000, SPIN_SPEED:130,
   USE_MARKERS:1, SHARP_SPEED:150, SHARP_KP:0.15, SHARP_KD:0.2, SHARP_TIMEOUT_MS:300, BRAKE_MS:0, RAMP_MS:300, SIDE_TRUST_ERR:1500,
   ARC_AFTER_MARKER:1, ARC_OUTER:120, ARC_INNER:20, ARC_STOP_MS:1000, LOST_BACK_MS:0, LOST_BACK_SPEED:180,
   DARK_TH:500, LINE_MAX_WIDTH:2, MARKER_MIN_LOOPS:3, MARKER_CONFIRM_LOOPS:5, CROSS_IGNORE_MS:150, TURN_START_ERR:1500, TURN_END_ERR:500, TURN_END_LOOPS:5,
   PWM_HZ:7812, DRIVER_DELAY_US:0};
 $('preset230').addEventListener('click', () => { algo = 'mk'; $('algo').value = 'mk'; P = {...DEF, ...PRESET_230}; renderParams(); markUsed(); buildTrack(); save(); reset(); });
 // code/main2/line_tracer_200: 230 코드와 같고 기본 속도 200, 3·5번 100, 2·6번 450 (12/21 실차: 150/500이면 더 튐)
-const PRESET_200 = {...PRESET_230, KP: 0.30, STEER_TABLE: 1, MAX_REVERSE: 255, BASE_SPEED: 200, STEER_1: 100, STEER_2: 450, STEER_3: 800, KD: 0.5, D_SPAN_MS: 20, SHARP_SPEED: 130, SHARP_KD: 0.8, LOST_BACK_MS: 0};   // 200 코드는 아직 D 20 ms / KD 0.5
+const PRESET_200 = {...PRESET_230, MAX_STEP: 255, KP: 0.30, STEER_TABLE: 1, MAX_REVERSE: 255, BASE_SPEED: 200, STEER_1: 100, STEER_2: 450, STEER_3: 800, KD: 0.5, D_SPAN_MS: 20, SHARP_SPEED: 130, SHARP_KD: 0.8, LOST_BACK_MS: 0};   // 200 코드는 아직 D 20 ms / KD 0.5
 $('preset200').addEventListener('click', () => { algo = 'mk'; $('algo').value = 'mk'; P = {...DEF, ...PRESET_200}; renderParams(); markUsed(); buildTrack(); save(); reset(); });
 function cppText() {
   const name = algo === 'pd' ? 'line_tracer.ino' : 'line_tracer_marker.ino';
