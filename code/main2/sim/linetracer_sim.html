@@ -113,7 +113,7 @@ pre{background:var(--panel);border-radius:10px;padding:12px 14px;font-size:14px;
 <section class="band" style="background:var(--panel)"><div class="wrap">
   <div class="row" style="justify-content:space-between;margin-bottom:10px">
     <h2 style="margin:0">설정값</h2>
-    <div class="row"><button id="defaults">기본값으로</button><button id="preset230">230 코드 값으로</button><button id="copy">C++ 코드로 복사</button></div>
+    <div class="row"><button id="defaults">기본값으로</button><button id="preset230">230 코드 값으로</button><button id="preset200">200 코드 값으로</button><button id="copy">C++ 코드로 복사</button></div>
   </div>
   <div class="grid3" id="params"></div>
   <pre id="cpp" hidden></pre>
@@ -577,6 +577,9 @@ const PRESET_230 = {BASE_SPEED:230, KP:0.30, KD:0.5, D_SPAN_MS:20, STEER_TABLE:1
   DARK_TH:500, LINE_MAX_WIDTH:2, MARKER_MIN_LOOPS:3, MARKER_CONFIRM_LOOPS:5, CROSS_IGNORE_MS:150, TURN_START_ERR:1500, TURN_END_ERR:500, TURN_END_LOOPS:5,
   PWM_HZ:7812, DRIVER_DELAY_US:0};
 $('preset230').addEventListener('click', () => { algo = 'mk'; $('algo').value = 'mk'; P = {...DEF, ...PRESET_230}; renderParams(); markUsed(); buildTrack(); save(); reset(); });
+// code/main2/line_tracer_200: 230 코드와 같고 기본 속도만 200
+const PRESET_200 = {...PRESET_230, BASE_SPEED: 200};
+$('preset200').addEventListener('click', () => { algo = 'mk'; $('algo').value = 'mk'; P = {...DEF, ...PRESET_200}; renderParams(); markUsed(); buildTrack(); save(); reset(); });
 function cppText() {
   const name = algo === 'pd' ? 'line_tracer.ino' : 'line_tracer_marker.ino';
   return '// ' + name + ' 2번 튜닝값 (시뮬레이터에서 복사)\n' + SPEC.filter(s => s[8] && (s[7] === 'both' || s[7] === algo)).map(s => {
